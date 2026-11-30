@@ -23,7 +23,8 @@ all() ->
         long_schedule,
         busy_port,
         long_message_queue,
-        max_heap_size
+        max_heap_size,
+        max_heap_size_on_named_node
     ].
 
 init_per_suite(Config) ->
@@ -200,6 +201,17 @@ long_message_queue(_Config) ->
     end.
 
 max_heap_size(_Config) ->
+    assert_max_heap_size_span().
+
+max_heap_size_on_named_node(_Config) ->
+    {ok, _} = net_kernel:start([opentelemetry_beam_max_heap_size, shortnames]),
+    try
+        assert_max_heap_size_span()
+    after
+        net_kernel:stop()
+    end.
+
+assert_max_heap_size_span() ->
     case opentelemetry_beam_system_monitor:supports_shared_binaries() of
         false ->
             {skip, include_shared_binaries_unsupported};
@@ -207,13 +219,18 @@ max_heap_size(_Config) ->
             Before = erlang:system_info(max_heap_size),
             ok = logger:add_handler(max_heap_size_test, ?MODULE, #{config => #{pid => self()}}),
             start_system_monitor(max_heap_size_bytes, 10000000),
+            Self = self(),
             Pid = spawn_link(fun() ->
                                      true = register(opentelemetry_beam_binaries, self()),
+                                     Parent = otel_tracer:start_span(opentelemetry:get_tracer(), <<"parent">>, #{}),
+                                     otel_tracer:set_current_span(Parent),
+                                     Self ! {parent, Parent},
                                      Binaries = [binary:copy(<<1>>, 1000000) || _ <- lists:seq(1, 20)],
                                      erlang:garbage_collect(),
                                      receive stop -> length(Binaries) end
                              end),
-            {Attributes, _} = receive_span(<<"beam.process.max_heap_size">>),
+            Parent = receive {parent, P} -> P end,
+            {Attributes, Links} = receive_span(<<"beam.process.max_heap_size">>),
             receive
                 {logged, {Format, [Pid | _]}} ->
                     ?assertNotEqual(nomatch, string:find(Format, "maximum heap size reached"))
@@ -223,6 +240,8 @@ max_heap_size(_Config) ->
             ok = logger:remove_handler(max_heap_size_test),
             Pid ! stop,
             stop_system_monitor(max_heap_size_bytes),
+            ?assertEqual([{Parent#span_ctx.trace_id, Parent#span_ctx.span_id}],
+                         [{TraceId, SpanId} || #link{trace_id = TraceId, span_id = SpanId} <- Links]),
             ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_binaries">>,
                            'beam.process.max_heap_size' := 10000000},
                          Attributes),
