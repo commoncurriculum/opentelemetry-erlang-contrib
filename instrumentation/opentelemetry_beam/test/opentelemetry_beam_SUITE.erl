@@ -204,6 +204,7 @@ max_heap_size(_Config) ->
     assert_max_heap_size_span().
 
 max_heap_size_on_named_node(_Config) ->
+    _ = os:cmd(os:find_executable("epmd") ++ " -daemon"),
     {ok, _} = net_kernel:start([opentelemetry_beam_max_heap_size, shortnames]),
     try
         assert_max_heap_size_span()
