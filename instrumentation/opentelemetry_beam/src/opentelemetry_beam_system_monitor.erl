@@ -82,7 +82,8 @@ install_max_heap_size([{max_heap_size, Words}]) ->
 install_max_heap_size([]) ->
     undefined.
 
-max_heap_size_filter(#{msg := {Format, [Pid, Words, _TotalHeapSize, false | _]}}, {Server, Words}) when is_pid(Pid) ->
+%% On a distributed node the report's arguments carry the node name after the pid.
+max_heap_size_filter(#{msg := {Format, [Pid | _]}}, {Server, Words}) when is_pid(Pid) ->
     case string:find(Format, "maximum heap size reached") of
         nomatch ->
             ignore;
