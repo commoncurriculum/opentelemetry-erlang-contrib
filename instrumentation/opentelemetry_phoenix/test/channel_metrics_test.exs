@@ -118,6 +118,22 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
            }
   end
 
+  test "joined channels outlive a crash of the process that counts them" do
+    {:ok, _reply, socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    Process.unlink(socket.channel_pid)
+    monitor = Process.monitor(socket.channel_pid)
+
+    counter = Process.whereis(OpentelemetryPhoenix.ChannelMetrics)
+    Process.exit(counter, :kill)
+
+    refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 200
+    assert counts() == %{}
+  end
+
   defp expected_counts(channels) do
     %{
       {:"phoenix.channel.count", %{"phoenix.socket": inspect(UserSocket), "phoenix.channel": inspect(RoomChannel)}} =>
@@ -131,7 +147,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     Map.merge(receive_counts(:"phoenix.channel.count"), receive_counts(:"phoenix.socket.connection.count"))
   end
 
-  # Registry drops a process's entries after it handles the process's exit signal.
+  # A channel leaves the count once the counting process handles its DOWN.
   defp await_counts(expected, attempts \\ 50) do
     counts = counts()
 

@@ -4,6 +4,10 @@
 
 ### Bug Fixes
 
+* A crash of the process that counts joined channels no longer kills every joined channel. Channels
+  were linked to a Registry; they are now monitored by a server, which also keeps a raise out of the
+  `channel_joined` handler.
+
 * `setup/1` can now be called once per endpoint. The endpoint handler was
   attached under an id that did not vary with `:endpoint_prefix`, so
   applications running more than one endpoint silently lost the spans for

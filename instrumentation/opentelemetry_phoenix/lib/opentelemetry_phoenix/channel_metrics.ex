@@ -29,7 +29,29 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     10
   ]
 
-  def child_spec(_opts), do: Registry.child_spec(keys: :duplicate, name: __MODULE__)
+  use GenServer
+
+  # Channels are monitored, never linked, so this process failing cannot take a channel down.
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @impl GenServer
+  def init(nil) do
+    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+    {:ok, nil}
+  end
+
+  @impl GenServer
+  def handle_cast({:joined, channel_pid, socket, channel, transport_pid}, state) do
+    Process.monitor(channel_pid)
+    :ets.insert(__MODULE__, {channel_pid, socket, channel, transport_pid})
+    {:noreply, state}
+  end
+
+  @impl GenServer
+  def handle_info({:DOWN, _ref, :process, channel_pid, _reason}, state) do
+    :ets.delete(__MODULE__, channel_pid)
+    {:noreply, state}
+  end
 
   def setup do
     channel_count =
@@ -73,10 +95,10 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   end
 
   def handle_channel_joined(_event, _measurements, %{result: :ok, socket: socket}, _config) do
-    {:ok, _owner} =
-      Registry.register(__MODULE__, socket.handler, {socket.channel, socket.transport_pid})
-
-    :ok
+    GenServer.cast(
+      __MODULE__,
+      {:joined, self(), socket.handler, socket.channel, socket.transport_pid}
+    )
   end
 
   def handle_channel_joined(_event, _measurements, _meta, _config), do: :ok
@@ -99,9 +121,13 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   end
 
   def observe(_args) do
-    channels =
-      Registry.select(__MODULE__, [{{:"$1", :_, {:"$2", :"$3"}}, [], [{{:"$1", :"$2", :"$3"}}]}])
+    observe_channels(:ets.select(__MODULE__, [{{:_, :"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}]))
+  rescue
+    # The table is gone while this process restarts.
+    ArgumentError -> []
+  end
 
+  defp observe_channels(channels) do
     channel_counts =
       channels
       |> Enum.frequencies_by(fn {socket, channel, _transport} -> {socket, channel} end)
