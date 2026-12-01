@@ -104,7 +104,7 @@ defmodule OpentelemetryPostgrex do
     {statement_attributes, span_attributes} =
       case statement_text(metadata.query.statement) do
         nil -> {%{}, %{}}
-        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode)
+        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode, :postgresql)
       end
 
     :otel_db_client.start(

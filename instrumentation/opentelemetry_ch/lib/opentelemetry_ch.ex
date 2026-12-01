@@ -96,7 +96,7 @@ defmodule OpentelemetryCh do
     {statement_attributes, span_attributes} =
       case statement_text(metadata.query) do
         nil -> {%{}, %{}}
-        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode)
+        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode, :clickhouse)
       end
 
     :otel_db_client.start(
