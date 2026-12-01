@@ -64,7 +64,7 @@ defmodule OpentelemetryFinch.MixProject do
       {:otel_http, "~> 0.2"},
       {:nimble_options, "~> 1.1"},
       {:ex_doc, "== 0.40.5", only: [:dev], runtime: false},
-      {:finch, "~> 0.20", optional: true},
+      {:finch, "~> 0.22", optional: true},
       {:dialyxir, "== 1.4.9", only: [:dev, :test], runtime: false},
       {:bypass, "== 2.1.0", only: :test},
       {:req, "== 0.7.5", only: :test}

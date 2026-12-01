@@ -7,7 +7,9 @@
 * Added the `pool_metrics: [name: finch_name, pools: [:default | url]]` setup option. It reports
   `http.client.open_connections` (`http.connection.state` `active`) for each HTTP/1 pool started
   with `start_pool_metrics?: true`, by `server.address`, `server.port` and `url.scheme`. Adds a
-  dependency on `opentelemetry_api_experimental`, and `finch` becomes an optional dependency.
+  dependency on `opentelemetry_api_experimental`, and `finch` becomes an optional dependency
+  requiring `~> 0.22`, the first version with `Finch.get_pool_status(name, :default)` and
+  `Finch.Pool.new/1`.
 
 ### Changed
 
