@@ -24,7 +24,13 @@ all() ->
         busy_port,
         long_message_queue,
         max_heap_size,
-        max_heap_size_on_named_node
+        max_heap_size_on_named_node,
+        context_switches,
+        msacc_opt_in_reports_cpu_time,
+        depends_on_runtime_tools,
+        metrics_survive_the_scheduler_server_being_down,
+        monitor_keeps_up_with_many_subjects,
+        a_max_heap_size_below_the_minimum_is_ignored
     ].
 
 init_per_suite(Config) ->
@@ -310,3 +316,50 @@ points(Name, Metrics) ->
 single_value(Name, Metrics) ->
     [{Value, #{}}] = points(Name, Metrics),
     Value.
+
+context_switches(_Config) ->
+    ?assert(single_value('beam.process.context_switches', collect()) > 0).
+
+msacc_opt_in_reports_cpu_time(_Config) ->
+    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+    _ = [erlang:phash2(lists:seq(1, 100000)) || _ <- lists:seq(1, 50)],
+    Points = points('beam.cpu.scheduler.time', collect()),
+    ?assert(lists:sum([V || {V, _} <- Points]) > 0, Points).
+
+depends_on_runtime_tools(_Config) ->
+    {ok, Apps} = application:get_key(opentelemetry_beam, applications),
+    _ = application:load(runtime_tools),
+    {ok, RuntimeToolsModules} = application:get_key(runtime_tools, modules),
+    ?assert(lists:member(scheduler, RuntimeToolsModules)),
+    ?assert(lists:member(msacc, RuntimeToolsModules)),
+    ?assert(lists:member(runtime_tools, Apps), Apps).
+
+metrics_survive_the_scheduler_server_being_down(_Config) ->
+    ok = supervisor:terminate_child(opentelemetry_beam_sup, opentelemetry_beam_scheduler),
+    try
+        Metrics = collect(),
+        ?assert(single_value('beam.process.count', Metrics) > 0)
+    after
+        {ok, _} = supervisor:restart_child(opentelemetry_beam_sup, opentelemetry_beam_scheduler)
+    end.
+
+monitor_keeps_up_with_many_subjects(_Config) ->
+    start_system_monitor(long_gc_ms, 1000),
+    Monitor = whereis(opentelemetry_beam_system_monitor),
+    Pids = [spawn(fun() -> ok end) || _ <- lists:seq(1, 20000)],
+    timer:sleep(200),
+    T0 = erlang:monotonic_time(millisecond),
+    [Monitor ! {monitor, P, long_gc, [{timeout, 2000}]} || P <- Pids],
+    _ = sys:get_state(Monitor, 300000),
+    Elapsed = erlang:monotonic_time(millisecond) - T0,
+    stop_system_monitor(long_gc_ms),
+    ct:pal("20000 distinct subjects drained in ~b ms", [Elapsed]),
+    ?assert(Elapsed < 2000, Elapsed).
+
+a_max_heap_size_below_the_minimum_is_ignored(_Config) ->
+    ok = application:stop(opentelemetry_beam),
+    application:set_env(opentelemetry_beam, max_heap_size_bytes, 1000),
+    Result = application:ensure_all_started(opentelemetry_beam),
+    application:unset_env(opentelemetry_beam, max_heap_size_bytes),
+    _ = application:ensure_all_started(opentelemetry_beam),
+    ?assertMatch({ok, _}, Result).

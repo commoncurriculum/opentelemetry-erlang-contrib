@@ -221,8 +221,12 @@ setup(Meter, Opts) ->
                          "at the local node.">>,
         unit => '{port}'}),
 
-    system_info_counter(
-      context_switches, Meter, 'beam.process.context_switches',
+    otel_meter:create_observable_counter(
+      Meter, 'beam.process.context_switches',
+      fun(_) ->
+              {ContextSwitches, 0} = erlang:statistics(context_switches),
+              [{ContextSwitches, #{}}]
+      end, [],
       #{description => <<"Total number of context switches "
                          "since the system started.">>,
         unit => '{count}'}),
@@ -276,7 +280,7 @@ setup(Meter, Opts) ->
 
     otel_meter:create_observable_gauge(
       Meter, 'beam.cpu.scheduler.utilization',
-      fun(_) -> [{opentelemetry_beam_scheduler:utilization(), #{}}] end, [],
+      fun(_) -> opentelemetry_beam_scheduler:utilization() end, [],
       #{description => <<"Share of time the normal and dirty CPU schedulers spent "
                          "working since the previous observation.">>,
         unit => '1'}),
@@ -284,9 +288,9 @@ setup(Meter, Opts) ->
     ok.
 
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
-    %% this will fail if not all erts_alloc(3) allocators are enabled
     case msacc:available() of
         true ->
+            _ = erlang:system_flag(microstate_accounting, true),
             Instruments =
                 [otel_meter:create_observable_counter(
                    Meter, 'beam.cpu.async.time',
@@ -335,16 +339,6 @@ setup_microstate_metrics(_, _) ->
 
 system_info_metric(Item) ->
     [{erlang:system_info(Item), #{}}].
-
-system_info_counter(Item, Meter, Name, Opts) ->
-    try erlang:system_info(Item) of
-        Value when is_integer(Value) ->
-            otel_meter:create_observable_updowncounter(
-              Meter, Name, fun system_info_metric/1, Item, Opts);
-        _ -> ok
-    catch error:badarg ->
-            ok
-    end.
 
 system_info_gauge(Item, Meter, Name, Opts) ->
     try erlang:system_info(Item) of

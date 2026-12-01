@@ -2,6 +2,8 @@
 
 -behaviour(gen_server).
 
+-include_lib("kernel/include/logger.hrl").
+
 -export([start_link/1, options/0, supports_shared_binaries/0, max_heap_size_filter/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
@@ -59,6 +61,7 @@ init(Options) ->
     process_flag(trap_exit, true),
     MaxHeapSize = [Option || {max_heap_size, _} = Option <- Options],
     install_system_monitor(Options -- MaxHeapSize),
+    erlang:send_after(?REPEAT_AFTER_MS, self(), forget_reported),
     {ok, #{reported => #{}, max_heap_size => install_max_heap_size(MaxHeapSize)}}.
 
 %% VMs before long_message_queue existed reject the whole option list.
@@ -76,9 +79,18 @@ install_system_monitor(Options) ->
 %% killed predecessor would make adding ours fail.
 install_max_heap_size([{max_heap_size, Words}]) ->
     _ = logger:remove_primary_filter(?FILTER),
-    _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, {self(), Words}}),
-    erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
-                                        include_shared_binaries => true});
+    try erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
+                                            include_shared_binaries => true}) of
+        Previous ->
+            _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, {self(), Words}}),
+            Previous
+    catch
+        error:badarg ->
+            ?LOG_WARNING("opentelemetry_beam ignores max_heap_size_bytes ~b: the VM rejects a "
+                         "maximum heap size below its minimum heap size",
+                         [Words * erlang:system_info(wordsize)]),
+            undefined
+    end;
 install_max_heap_size([]) ->
     undefined.
 
@@ -112,14 +124,17 @@ handle_info({monitor, _Pid, long_message_queue, false}, State) ->
     {noreply, State};
 handle_info({monitor, Subject, Event, Info}, #{reported := Reported} = State) ->
     Now = erlang:monotonic_time(millisecond),
-    Recent = maps:filter(fun(_Key, At) -> Now - At < ?REPEAT_AFTER_MS end, Reported),
-    case maps:is_key({Event, Subject}, Recent) of
-        true ->
-            {noreply, State#{reported := Recent}};
-        false ->
+    case Reported of
+        #{{Event, Subject} := At} when Now - At < ?REPEAT_AFTER_MS ->
+            {noreply, State};
+        _ ->
             report(Event, Subject, Info),
-            {noreply, State#{reported := Recent#{{Event, Subject} => Now}}}
+            {noreply, State#{reported := Reported#{{Event, Subject} => Now}}}
     end;
+handle_info(forget_reported, #{reported := Reported} = State) ->
+    Now = erlang:monotonic_time(millisecond),
+    erlang:send_after(?REPEAT_AFTER_MS, self(), forget_reported),
+    {noreply, State#{reported := maps:filter(fun(_Key, At) -> Now - At < ?REPEAT_AFTER_MS end, Reported)}};
 handle_info(_Info, State) ->
     {noreply, State}.
 
