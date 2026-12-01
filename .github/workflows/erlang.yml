@@ -4,7 +4,7 @@ on:
   pull_request:
     branches:
       - "main"
-    types: [opened, reopened, synchronize, labeled]
+    types: [opened, reopened, synchronize]
 
   push:
     branches:
@@ -22,19 +22,33 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      packages: ${{ steps.changed.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Read file
         id: set-matrix
         run: |
           matrixStringifiedObject="$(jq -c . .github/erlang-test-matrix.json)"
           echo "matrix=$matrixStringifiedObject" >> $GITHUB_OUTPUT
+      - name: Changed packages
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git diff --name-only "$BASE...$HEAD" > changed.txt
+          {
+            awk -F/ '$1 ~ /^(instrumentation|utilities|propagators|exporters)$/ && NF > 2 {print $2}' changed.txt
+            if grep -qxE '\.github/(workflows/erlang\.yml|erlang-test-matrix\.json)' changed.txt; then echo all; fi
+          } | sort -u | jq -R . | jq -sc . > packages.json
+          echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
 
   opentelemetry-aws-xray:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_aws_xray'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_aws_xray') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_aws_xray"
     defaults:
@@ -68,7 +82,7 @@ jobs:
 
   opentelemetry-cowboy:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_cowboy'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_cowboy') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_cowboy"
     defaults:
@@ -102,7 +116,7 @@ jobs:
 
   opentelemetry-beam:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_beam'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_beam') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_beam"
     defaults:
@@ -136,7 +150,7 @@ jobs:
 
   opentelemetry-elli:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_elli'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_elli') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_elli"
     defaults:
@@ -170,7 +184,7 @@ jobs:
 
   opentelemetry-grpcbox:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_grpcbox'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_grpcbox') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_grpcbox"
     defaults:
@@ -204,7 +218,7 @@ jobs:
 
   opentelemetry-telemetry:
     needs: [test-matrix]
-    if: github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_telemetry'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_telemetry') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "opentelemetry_telemetry"
     defaults:
@@ -238,7 +252,7 @@ jobs:
 
   otel-http:
     needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'otel_http'))
+    if: contains(fromJson(needs.test-matrix.outputs.packages), 'otel_http') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
     env:
       app: "otel_http"
     defaults:
