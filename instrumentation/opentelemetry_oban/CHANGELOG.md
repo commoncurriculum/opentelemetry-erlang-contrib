@@ -47,6 +47,10 @@
 
 ### Fixed
 
+* A rejected insert (an invalid changeset) ends its `send` span with `error.type: _OTHER` and an
+  error status. It used to leave the span open and the caller's process stuck inside it. The
+  insert span handlers end their span even if setting its attributes raises.
+
 * Stop crashing and detaching the job handler for jobs run with `testing: :inline`.
   Such jobs are never persisted, so their `inserted_at`, `scheduled_at` and
   `attempted_at` timestamps are `nil`; the matching `oban.job.*_at` attributes

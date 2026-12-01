@@ -1,6 +1,7 @@
 defmodule OpentelemetryOban.InsertHandler do
   @moduledoc false
 
+  alias OpenTelemetry.SemConv.ErrorAttributes
   alias OpenTelemetry.SemConv.Incubating.MessagingAttributes
   alias OpenTelemetry.Span
   alias OpentelemetryOban.Errors
@@ -51,12 +52,27 @@ defmodule OpentelemetryOban.InsertHandler do
     exception -> warn(exception)
   end
 
+  # Oban adds the job to the stop metadata only when the insert succeeded.
   def handle_event([:oban, :engine, :insert_job, :stop], _measurements, metadata, _config) do
     ctx = OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata)
-    Span.set_attributes(ctx, OpentelemetryOban.attributes_after_insert(metadata.job))
-    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
+
+    case metadata do
+      %{job: job} ->
+        Span.set_attributes(ctx, OpentelemetryOban.attributes_after_insert(job))
+
+      _rejected ->
+        Span.set_attribute(
+          ctx,
+          ErrorAttributes.error_type(),
+          ErrorAttributes.error_type_values().other
+        )
+
+        Span.set_status(ctx, OpenTelemetry.status(:error))
+    end
   rescue
     exception -> warn(exception)
+  after
+    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :stop], _measurements, metadata, _config) do
@@ -72,10 +88,10 @@ defmodule OpentelemetryOban.InsertHandler do
       MessagingAttributes.messaging_batch_message_count(),
       length(metadata.jobs)
     )
-
-    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   rescue
     exception -> warn(exception)
+  after
+    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   end
 
   def handle_event(
@@ -94,10 +110,10 @@ defmodule OpentelemetryOban.InsertHandler do
       ctx,
       OpenTelemetry.status(:error, Exception.format_banner(kind, reason, stacktrace))
     )
-
-    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   rescue
     exception -> warn(exception)
+  after
+    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   end
 
   def before_new(args, opts) do
