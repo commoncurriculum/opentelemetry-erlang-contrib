@@ -11,6 +11,11 @@
 
 ### Fixes
 
+* `otel_db_query_text` takes the statement's dialect (`postgresql` or `clickhouse`), so a Postgres
+  string ending in a backslash no longer exposes the literals after it. An unterminated or
+  oversized literal hides the rest of the statement instead of leaking it, a statement that is not
+  valid UTF-8 no longer loses its attributes, and obfuscation stops once 2048 bytes are written.
+
 * `otel_db_client` parents a query on the nearest of `$callers` with a context, not only the first.
   A process that only relays work, such as the server Cachex 4.1 runs a fetch fallback under, no
   longer turns the query into a root span.

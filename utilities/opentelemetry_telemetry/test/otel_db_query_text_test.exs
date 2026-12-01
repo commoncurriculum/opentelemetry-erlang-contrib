@@ -1,7 +1,7 @@
 defmodule OtelDbQueryTextTest do
   use ExUnit.Case, async: true
 
-  defp obfuscated(sql), do: :otel_db_query_text.sql(sql, :obfuscated)
+  defp obfuscated(sql, dialect \\ :postgresql), do: :otel_db_query_text.sql(sql, :obfuscated, dialect)
 
   test "the mode follows opt_out_attrs, then query_sanitization" do
     assert :otel_db_query_text.mode(%{opt_out_attrs: [], query_sanitization: true}) == :obfuscated
@@ -18,8 +18,27 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated("SELECT * FROM users WHERE email = 'ada@example.com' AND age > 42") ==
              "SELECT * FROM users WHERE email = ? AND age > ?"
 
-    assert obfuscated("SELECT 'it''s', 'a\\'b', 2.5, .5, 1e10, 0xFF, $tag$ x $ y $tag$, $$z$$") ==
+    assert obfuscated("SELECT 'it''s', E'a\\'b', 2.5, .5, 1e10, 0xFF, $tag$ x $ y $tag$, $$z$$") ==
              "SELECT ?, ?, ?, ?, ?, ?, ?, ?"
+  end
+
+  test "ClickHouse strings take backslash escapes, including an escaped newline" do
+    assert obfuscated("SELECT 'it''s', 'a\\'b', 'c\\\nd' AND x = 'hunter2'", :clickhouse) ==
+             "SELECT ?, ?, ? AND x = ?"
+  end
+
+  test "an unterminated literal hides the rest of the statement" do
+    assert obfuscated("SELECT * FROM t WHERE a = 'secret AND b = 1") ==
+             "SELECT * FROM t WHERE a = ?"
+
+    assert obfuscated("SELECT $q$ secret") == "SELECT ?"
+  end
+
+  test "a literal the regex gives up on hides the rest of the statement" do
+    statement = "SELECT '" <> String.duplicate("\\a", 2_000_000) <> "' AND x = 'hunter2'"
+
+    refute obfuscated(statement, :clickhouse) =~ "hunter2"
+    refute obfuscated(statement, :clickhouse) =~ "\\a"
   end
 
   test "obfuscated SQL keeps identifiers, parameters and comments" do
@@ -31,7 +50,7 @@ defmodule OtelDbQueryTextTest do
   end
 
   test "text is cut to its first 2048 bytes without splitting a character" do
-    text = :otel_db_query_text.sql(String.duplicate("é", 2_000), :plain)
+    text = :otel_db_query_text.sql(String.duplicate("é", 2_000), :plain, :postgresql)
 
     assert byte_size(text) == 2048
     assert String.valid?(text)
@@ -39,7 +58,7 @@ defmodule OtelDbQueryTextTest do
     assert byte_size(:otel_db_query_text.truncate("a" <> String.duplicate("é", 2_000))) == 2047
   end
 
-  defp summary(sql), do: :otel_db_query_text.summary(sql)
+  defp summary(sql), do: :otel_db_query_text.summary(sql, :postgresql)
 
   test "a summary names every operation and the tables it touches, in order" do
     assert summary(~s|SELECT o0."id" FROM "oban_jobs" AS o0 WHERE o0."state" = $1|) ==
@@ -89,22 +108,59 @@ defmodule OtelDbQueryTextTest do
     assert :otel_db_query_text.attributes(
              "SELECT * FROM users WHERE id = 1",
              "users",
-             :obfuscated
+             :obfuscated,
+             :postgresql
            ) ==
              {%{"db.query.summary": "SELECT users", "db.collection.name": "users"},
               %{"db.query.text": "SELECT * FROM users WHERE id = ?"}}
 
-    assert :otel_db_query_text.attributes(~s(SELECT * FROM "other"."users"), "users", :disabled) ==
+    assert :otel_db_query_text.attributes(~s(SELECT * FROM "other"."users"), "users", :disabled, :postgresql) ==
              {%{"db.query.summary": "SELECT other.users", "db.collection.name": "other.users"},
               %{}}
 
-    assert :otel_db_query_text.attributes("SELECT 1", "users", :disabled) ==
+    assert :otel_db_query_text.attributes("SELECT 1", "users", :disabled, :postgresql) ==
              {%{"db.query.summary": "SELECT", "db.collection.name": "users"}, %{}}
 
-    assert :otel_db_query_text.attributes("SELECT * FROM a JOIN b ON a.id = b.id", "a", :disabled) ==
+    assert :otel_db_query_text.attributes("SELECT * FROM a JOIN b ON a.id = b.id", "a", :disabled, :postgresql) ==
              {%{"db.query.summary": "SELECT a b"}, %{}}
 
-    assert :otel_db_query_text.attributes("VALUES (1)", nil, :plain) ==
+    assert :otel_db_query_text.attributes("VALUES (1)", nil, :plain, :postgresql) ==
              {%{}, %{"db.query.text": "VALUES (1)"}}
+  end
+
+  test "a string ending in a backslash does not expose the literal after it" do
+    text = obfuscated("SELECT * FROM f WHERE path = 'C:\\' AND password = 'hunter2'")
+
+    refute text =~ "hunter2"
+  end
+
+  test "a statement that is not valid UTF-8 still gets its attributes" do
+    statement = <<"SELECT * FROM t WHERE name = '", 0xFF, "'">>
+
+    assert {%{"db.query.summary": "SELECT t"}, %{"db.query.text": text}} =
+             :otel_db_query_text.attributes(statement, nil, :obfuscated, :postgresql)
+
+    assert text == "SELECT * FROM t WHERE name = ?"
+  end
+
+  test "a literal too long for the regex's match limit is still replaced" do
+    statement = "SELECT * FROM t WHERE doc = '" <> String.duplicate("secret ", 750_000) <> "'"
+
+    refute obfuscated(statement) =~ "secret"
+  end
+
+  test "obfuscation time grows linearly with the number of literals" do
+    in_list = fn n ->
+      "SELECT * FROM t WHERE id IN (" <> Enum.map_join(1..n, ",", &"#{&1}") <> ")"
+    end
+
+    small = in_list.(10_000)
+    large = in_list.(160_000)
+    obfuscated(small)
+
+    {small_us, _} = :timer.tc(fn -> obfuscated(small) end)
+    {large_us, _} = :timer.tc(fn -> obfuscated(large) end)
+
+    assert large_us / small_us < 40, "#{small_us}us for 10k literals, #{large_us}us for 160k"
   end
 end
