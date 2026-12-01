@@ -7,3 +7,5 @@
 * `db.client.connection.count`, `db.client.connection.max` and
   `db.client.connection.pending_requests` for every pool that starts after `setup/0`, found by
   its `[:db_connection, :pool, :init]` telemetry event.
+* `db.client.connection.count` with `state: used` counts the connections checked out, so a
+  connection that is not connected is neither idle nor used.

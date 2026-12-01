@@ -14,11 +14,11 @@ defmodule OpentelemetryDBConnection.Pools do
   def observe(_args) do
     pools =
       for {pool, attributes, pool_size} <- :ets.tab2list(__MODULE__),
-          {:ok, idle, pending} <- [connection_metrics(pool)],
+          {:ok, idle, used, pending} <- [connection_metrics(pool)],
           reduce: %{} do
         acc ->
-          Map.update(acc, attributes, {pool_size, idle, pending}, fn {max, i, p} ->
-            {max + pool_size, i + idle, p + pending}
+          Map.update(acc, attributes, {pool_size, idle, used, pending}, fn {max, i, u, p} ->
+            {max + pool_size, i + idle, u + used, p + pending}
           end)
       end
 
@@ -26,24 +26,24 @@ defmodule OpentelemetryDBConnection.Pools do
 
     [
       {DBMetrics.db_client_connection_count(),
-       Enum.flat_map(pools, fn {attributes, {max, idle, _pending}} ->
+       Enum.flat_map(pools, fn {attributes, {_max, idle, used, _pending}} ->
          [
            {idle, Map.put(attributes, state, :idle)},
-           {max - idle, Map.put(attributes, state, :used)}
+           {used, Map.put(attributes, state, :used)}
          ]
        end)},
       {DBMetrics.db_client_connection_max(),
-       Enum.map(pools, fn {attributes, {max, _idle, _pending}} -> {max, attributes} end)},
+       Enum.map(pools, fn {attributes, {max, _idle, _used, _pending}} -> {max, attributes} end)},
       {DBMetrics.db_client_connection_pending_requests(),
-       Enum.map(pools, fn {attributes, {_max, _idle, pending}} -> {pending, attributes} end)}
+       Enum.map(pools, fn {attributes, {_max, _idle, _used, pending}} -> {pending, attributes} end)}
     ]
   end
 
   defp connection_metrics(pool) do
-    [%{ready_conn_count: idle, checkout_queue_length: pending}] =
+    [%{ready_conn_count: idle, checked_out_conn_count: used, checkout_queue_length: pending}] =
       DBConnection.ConnectionPool.get_connection_metrics(pool)
 
-    {:ok, idle, pending}
+    {:ok, idle, used, pending}
   catch
     :exit, _reason -> :error
   end

@@ -239,6 +239,32 @@ defmodule OpentelemetryDBConnectionTest do
            }
   end
 
+  @tag :capture_log
+  test "connections that are not connected are not counted as used" do
+    start_supervised!(
+      {Postgrex,
+       hostname: "localhost",
+       port: 1,
+       username: "postgres",
+       password: "postgres",
+       database: "postgres",
+       label: "otel_unreachable_pool",
+       pool_size: 3},
+      id: "otel_unreachable_pool"
+    )
+
+    attributes = %{
+      "db.client.connection.pool.name": "otel_unreachable_pool",
+      "db.system.name": :postgresql
+    }
+
+    assert pool_gauges(attributes) == %{
+             "db.client.connection.count": %{idle: 0, used: 0},
+             "db.client.connection.max": [3],
+             "db.client.connection.pending_requests": [0]
+           }
+  end
+
   defp pool_gauges(attributes) do
     :otel_meter_server.force_flush()
     metrics = collect_metrics()
