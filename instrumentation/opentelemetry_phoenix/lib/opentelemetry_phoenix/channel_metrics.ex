@@ -1,12 +1,12 @@
 defmodule OpentelemetryPhoenix.ChannelMetrics do
   @moduledoc false
-  use GenServer
 
   require OpenTelemetryAPIExperimental.Histogram
   require OpenTelemetryAPIExperimental.ObservableUpDownCounter
 
   alias OpenTelemetryAPIExperimental.Histogram
   alias OpenTelemetryAPIExperimental.ObservableUpDownCounter
+  alias OpentelemetryPhoenix.ChannelTable
 
   @channel_count :"phoenix.channel.count"
   @socket_count :"phoenix.socket.connection.count"
@@ -30,35 +30,6 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     7.5,
     10
   ]
-
-  def create_table do
-    :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true, write_concurrency: true])
-  end
-
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
-
-  @impl GenServer
-  def init(nil) do
-    :ets.foldl(fn {channel_pid, _socket, _channel, _transport}, nil -> monitor(channel_pid) end, nil, __MODULE__)
-    {:ok, nil}
-  end
-
-  @impl GenServer
-  def handle_cast({:joined, channel_pid}, state) do
-    monitor(channel_pid)
-    {:noreply, state}
-  end
-
-  @impl GenServer
-  def handle_info({:DOWN, _ref, :process, channel_pid, _reason}, state) do
-    :ets.delete(__MODULE__, channel_pid)
-    {:noreply, state}
-  end
-
-  defp monitor(channel_pid) do
-    Process.monitor(channel_pid)
-    nil
-  end
 
   def setup do
     channel_count =
@@ -101,13 +72,13 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     )
   end
 
-  def handle_channel_joined(_event, _measurements, %{result: :ok, socket: socket}, _config) do
-    # The row goes in before the cast: a cast sent while the server restarts is dropped, and its init/1
-    # then finds the row instead.
-    :ets.insert(__MODULE__, {self(), socket.handler, socket.channel, socket.transport_pid})
-    GenServer.cast(__MODULE__, {:joined, self()})
-  rescue
-    ArgumentError -> :ok
+  def handle_channel_joined(
+        _event,
+        _measurements,
+        %{result: :ok, socket: %{handler: handler, channel: channel, transport_pid: transport_pid}},
+        _config
+      ) do
+    ChannelTable.track(handler, channel, transport_pid)
   end
 
   def handle_channel_joined(_event, _measurements, _meta, _config), do: :ok
@@ -115,30 +86,26 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   def handle_channel_handled_in(
         _event,
         %{duration: duration},
-        %{event: event, socket: socket},
+        %{event: event, socket: %{handler: handler, channel: channel}},
         _config
-      ) do
+      )
+      when is_integer(duration) do
     Histogram.record(
       @handle_in_duration,
       System.convert_time_unit(duration, :native, :nanosecond) / 1_000_000_000,
       %{
-        "phoenix.socket": inspect(socket.handler),
-        "phoenix.channel": inspect(socket.channel),
+        "phoenix.socket": inspect(handler),
+        "phoenix.channel": inspect(channel),
         "phoenix.channel.event": event
       }
     )
   end
 
-  def observe(_args), do: observe_channels(channels())
+  def handle_channel_handled_in(_event, _measurements, _meta, _config), do: :ok
 
-  # The table is gone once this application stops, and the metric reader does not survive a raise here.
-  defp channels do
-    :ets.select(__MODULE__, [{{:_, :"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
-  rescue
-    ArgumentError -> []
-  end
+  def observe(_args) do
+    channels = ChannelTable.rows()
 
-  defp observe_channels(channels) do
     channel_counts =
       channels
       |> Enum.frequencies_by(fn {socket, channel, _transport} -> {socket, channel} end)

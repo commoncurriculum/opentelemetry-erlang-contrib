@@ -8,7 +8,9 @@
   were linked to a Registry; they are now monitored by a server. The channels it counts live in a table
   owned by the application's supervisor, so after a restart the server monitors them again and
   `phoenix.channel.count` and `phoenix.socket.connection.count` keep counting every channel still
-  joined, including one that joined while the server was down.
+  joined, including one that joined while the server was down. The server ignores any message it
+  does not expect, and the `channel_joined` and `channel_handled_in` handlers ignore events whose
+  socket lacks the fields they read, so neither crashes the server nor detaches a handler.
 
 * `setup/1` can now be called once per endpoint. The endpoint handler was
   attached under an id that did not vary with `:endpoint_prefix`, so

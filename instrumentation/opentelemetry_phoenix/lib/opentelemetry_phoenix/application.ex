@@ -9,7 +9,7 @@ defmodule OpentelemetryPhoenix.Application do
   # The supervisor owns the table so that it outlives a restart of the server that monitors its rows.
   @impl Supervisor
   def init(nil) do
-    OpentelemetryPhoenix.ChannelMetrics.create_table()
-    Supervisor.init([OpentelemetryPhoenix.ChannelMetrics], strategy: :one_for_one)
+    OpentelemetryPhoenix.ChannelTable.create()
+    Supervisor.init([OpentelemetryPhoenix.ChannelTable], strategy: :one_for_one)
   end
 end

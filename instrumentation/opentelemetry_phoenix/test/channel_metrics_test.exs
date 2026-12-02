@@ -5,6 +5,9 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
 
   require Record
 
+  alias OpentelemetryPhoenix.ChannelMetrics
+  alias OpentelemetryPhoenix.ChannelTable
+
   for name <- [:metric, :sum, :datapoint, :histogram, :histogram_datapoint] do
     Record.defrecord(
       name,
@@ -161,9 +164,98 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(%{}) == %{}
   end
 
+  test "a stray message, cast or call leaves the counter running and counting" do
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    counter = Process.whereis(ChannelTable)
+
+    for _ <- 1..5 do
+      send(counter, :stray)
+      send(counter, {:DOWN, make_ref(), :process, :not_a_pid, :normal})
+      GenServer.cast(ChannelTable, :stray)
+      GenServer.cast(ChannelTable, {:joined, :not_a_pid})
+      assert GenServer.call(ChannelTable, :stray) == :ok
+    end
+
+    assert Process.whereis(ChannelTable) == counter
+    assert counts() == expected_counts(1)
+  end
+
+  test "a channel_joined event without the socket fields it needs is ignored and the handler stays attached" do
+    :telemetry.execute([:phoenix, :channel_joined], %{}, %{result: :ok, socket: %{}})
+    :telemetry.execute([:phoenix, :channel_joined], %{}, %{result: :ok})
+    :telemetry.execute([:phoenix, :channel_handled_in], %{duration: 1}, %{event: "ping", socket: %{}})
+    :telemetry.execute([:phoenix, :channel_handled_in], %{}, %{})
+
+    assert {ChannelMetrics, :channel_joined} in handler_ids([:phoenix, :channel_joined])
+    assert {ChannelMetrics, :channel_handled_in} in handler_ids([:phoenix, :channel_handled_in])
+
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    assert counts() == expected_counts(1)
+  end
+
+  test "a channel that joins and leaves while the counter is down leaves no row once it restarts" do
+    channel_pid =
+      restart_counter(fn ->
+        {:ok, _reply, socket} =
+          UserSocket
+          |> socket(nil, %{})
+          |> subscribe_and_join(RoomChannel, "room:1")
+
+        Process.unlink(socket.channel_pid)
+        monitor = Process.monitor(socket.channel_pid)
+        ref = leave(socket)
+        assert_reply(ref, :ok)
+        assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+        assert :ets.member(ChannelTable, socket.channel_pid)
+        socket.channel_pid
+      end)
+
+    :sys.get_state(ChannelTable)
+
+    refute :ets.member(ChannelTable, channel_pid)
+    assert ChannelTable.rows() == []
+  end
+
+  test "once the table is gone, joins are ignored, the handler stays attached and observe reports nothing" do
+    restart_application_on_exit()
+    :ok = Application.stop(:opentelemetry_phoenix)
+    assert :ets.info(ChannelTable) == :undefined
+
+    {:ok, _reply, socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    assert Process.alive?(socket.channel_pid)
+    assert {ChannelMetrics, :channel_joined} in handler_ids([:phoenix, :channel_joined])
+
+    assert ChannelMetrics.observe([]) == [
+             {:"phoenix.channel.count", []},
+             {:"phoenix.socket.connection.count", []}
+           ]
+  end
+
+  defp handler_ids(event), do: event |> :telemetry.list_handlers() |> Enum.map(& &1.id)
+
+  defp restart_application_on_exit do
+    on_exit({__MODULE__, :restart_application}, fn ->
+      Application.stop(:opentelemetry_phoenix)
+      {:ok, _} = Application.ensure_all_started(:opentelemetry_phoenix)
+    end)
+  end
+
   defp restart_counter(while_down) do
+    restart_application_on_exit()
     supervisor = Process.whereis(OpentelemetryPhoenix.Application)
-    counter = Process.whereis(OpentelemetryPhoenix.ChannelMetrics)
+    counter = Process.whereis(ChannelTable)
     counter_monitor = Process.monitor(counter)
 
     :sys.suspend(supervisor)
@@ -173,7 +265,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     :sys.resume(supervisor)
 
     assert %{active: 1} = Supervisor.count_children(supervisor)
-    refute Process.whereis(OpentelemetryPhoenix.ChannelMetrics) in [nil, counter]
+    refute Process.whereis(ChannelTable) in [nil, counter]
     result
   end
 
