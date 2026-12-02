@@ -1,5 +1,7 @@
 defmodule OpentelemetryPhoenix.ChannelMetrics do
   @moduledoc false
+  use GenServer
+
   require OpenTelemetryAPIExperimental.Histogram
   require OpenTelemetryAPIExperimental.ObservableUpDownCounter
 
@@ -29,21 +31,21 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     10
   ]
 
-  use GenServer
+  def create_table do
+    :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true, write_concurrency: true])
+  end
 
-  # Channels are monitored, never linked, so this process failing cannot take a channel down.
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @impl GenServer
   def init(nil) do
-    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+    :ets.foldl(fn {channel_pid, _socket, _channel, _transport}, nil -> monitor(channel_pid) end, nil, __MODULE__)
     {:ok, nil}
   end
 
   @impl GenServer
-  def handle_cast({:joined, channel_pid, socket, channel, transport_pid}, state) do
-    Process.monitor(channel_pid)
-    :ets.insert(__MODULE__, {channel_pid, socket, channel, transport_pid})
+  def handle_cast({:joined, channel_pid}, state) do
+    monitor(channel_pid)
     {:noreply, state}
   end
 
@@ -51,6 +53,11 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   def handle_info({:DOWN, _ref, :process, channel_pid, _reason}, state) do
     :ets.delete(__MODULE__, channel_pid)
     {:noreply, state}
+  end
+
+  defp monitor(channel_pid) do
+    Process.monitor(channel_pid)
+    nil
   end
 
   def setup do
@@ -95,10 +102,12 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   end
 
   def handle_channel_joined(_event, _measurements, %{result: :ok, socket: socket}, _config) do
-    GenServer.cast(
-      __MODULE__,
-      {:joined, self(), socket.handler, socket.channel, socket.transport_pid}
-    )
+    # The row goes in before the cast: a cast sent while the server restarts is dropped, and its init/1
+    # then finds the row instead.
+    :ets.insert(__MODULE__, {self(), socket.handler, socket.channel, socket.transport_pid})
+    GenServer.cast(__MODULE__, {:joined, self()})
+  rescue
+    ArgumentError -> :ok
   end
 
   def handle_channel_joined(_event, _measurements, _meta, _config), do: :ok
@@ -120,10 +129,12 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     )
   end
 
-  def observe(_args) do
-    observe_channels(:ets.select(__MODULE__, [{{:_, :"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}]))
+  def observe(_args), do: observe_channels(channels())
+
+  # The table is gone once this application stops, and the metric reader does not survive a raise here.
+  defp channels do
+    :ets.select(__MODULE__, [{{:_, :"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
   rescue
-    # The table is gone while this process restarts.
     ArgumentError -> []
   end
 

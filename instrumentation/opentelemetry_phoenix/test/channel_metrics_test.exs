@@ -118,7 +118,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
            }
   end
 
-  test "joined channels outlive a crash of the process that counts them" do
+  test "a restart of the process that counts channels keeps counting the channels still joined" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
@@ -127,11 +127,54 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     Process.unlink(socket.channel_pid)
     monitor = Process.monitor(socket.channel_pid)
 
-    counter = Process.whereis(OpentelemetryPhoenix.ChannelMetrics)
-    Process.exit(counter, :kill)
+    restart_counter(fn -> :ok end)
 
     refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 200
-    assert counts() == %{}
+    assert counts() == expected_counts(1)
+
+    ref = leave(socket)
+    assert_reply(ref, :ok)
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+    assert await_counts(%{}) == %{}
+  end
+
+  test "a channel that joins while the process that counts channels restarts is counted" do
+    socket =
+      restart_counter(fn ->
+        {:ok, _reply, socket} =
+          UserSocket
+          |> socket(nil, %{})
+          |> subscribe_and_join(RoomChannel, "room:1")
+
+        socket
+      end)
+
+    assert counts() == expected_counts(1)
+
+    Process.unlink(socket.channel_pid)
+    monitor = Process.monitor(socket.channel_pid)
+    ref = leave(socket)
+    assert_reply(ref, :ok)
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+    assert await_counts(%{}) == %{}
+  end
+
+  defp restart_counter(while_down) do
+    supervisor = Process.whereis(OpentelemetryPhoenix.Application)
+    counter = Process.whereis(OpentelemetryPhoenix.ChannelMetrics)
+    counter_monitor = Process.monitor(counter)
+
+    :sys.suspend(supervisor)
+    Process.exit(counter, :kill)
+    assert_receive {:DOWN, ^counter_monitor, :process, _pid, :killed}
+    result = while_down.()
+    :sys.resume(supervisor)
+
+    assert %{active: 1} = Supervisor.count_children(supervisor)
+    refute Process.whereis(OpentelemetryPhoenix.ChannelMetrics) in [nil, counter]
+    result
   end
 
   defp expected_counts(channels) do

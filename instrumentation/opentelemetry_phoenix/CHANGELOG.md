@@ -5,8 +5,10 @@
 ### Bug Fixes
 
 * A crash of the process that counts joined channels no longer kills every joined channel. Channels
-  were linked to a Registry; they are now monitored by a server, which also keeps a raise out of the
-  `channel_joined` handler.
+  were linked to a Registry; they are now monitored by a server. The channels it counts live in a table
+  owned by the application's supervisor, so after a restart the server monitors them again and
+  `phoenix.channel.count` and `phoenix.socket.connection.count` keep counting every channel still
+  joined, including one that joined while the server was down.
 
 * `setup/1` can now be called once per endpoint. The endpoint handler was
   attached under an id that did not vary with `:endpoint_prefix`, so
