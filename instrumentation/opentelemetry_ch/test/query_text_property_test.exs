@@ -130,7 +130,7 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
         {:ok, {_name, _form, false}} -> []
       end)
 
-    assert ["MySQL", "S3", "postgresql", "s3", "url"] --
+    assert ["mysql", "postgresql", "remote", "s3", "url"] --
              Enum.map(secret, &elem(&1, 0)) == []
 
     names = Enum.map_join(1..8, ", ", &"hunt#{&1}r2")
