@@ -31,6 +31,16 @@ defmodule OpentelemetryPhoenix do
                       callback runs.
                       """
                     ],
+                    channel_events: [
+                      type: {:list, :string},
+                      default: [],
+                      doc: """
+                      The channel events that `phoenix.channel.handle_in.duration` records by name. Clients
+                      name events, so every other event is recorded as `"_OTHER"`, which keeps the number of
+                      data points bounded. Channels on every endpoint share the list of the first `setup/1`
+                      call.
+                      """
+                    ],
                     liveview_span_names: [
                       type: {:in, [:module, :route]},
                       default: :module,
@@ -93,8 +103,10 @@ defmodule OpentelemetryPhoenix do
     * `phoenix.socket.connection.count` (`{connection}`) - socket connections with at least
       one joined channel, by `phoenix.socket`.
     * `phoenix.channel.handle_in.duration` (seconds) - one measurement per `handle_in/3`, by
-      `phoenix.socket` and `phoenix.channel`. The client names the event, so it is not an
-      attribute; the `HANDLE_IN` span carries it.
+      `phoenix.socket`, `phoenix.channel` and `phoenix.channel.event`. The event keeps its name
+      when it is in `:channel_events` and is `"_OTHER"` when it is not:
+
+          OpentelemetryPhoenix.setup(adapter: :cowboy2, channel_events: ["heartbeat", "new_msg"])
 
   Recording is a no-op unless the `opentelemetry_experimental` SDK is started before `setup/1`.
 
@@ -144,11 +156,15 @@ defmodule OpentelemetryPhoenix do
           | liveview()
           | controller()
           | channel()
+          | channel_events()
           | liveview_span_names()
         ]
 
   @typedoc "Attach channel handlers. Optional"
   @type channel :: {:channel, boolean()}
+
+  @typedoc "The channel events `phoenix.channel.handle_in.duration` records by name. Optional"
+  @type channel_events :: {:channel_events, [String.t()]}
 
   @typedoc "The endpoint prefix in your endpoint. Defaults to `[:phoenix, :endpoint]`"
   @type endpoint_prefix :: {:endpoint_prefix, [atom()]}
@@ -175,7 +191,7 @@ defmodule OpentelemetryPhoenix do
     attach_endpoint_start_handler(opts)
     attach_router_start_handler(opts)
     attach_request_duration_handlers(opts)
-    OpentelemetryPhoenix.ChannelMetrics.setup()
+    OpentelemetryPhoenix.ChannelMetrics.setup(opts[:channel_events])
 
     if opts[:liveview] do
       attach_liveview_handlers(opts)

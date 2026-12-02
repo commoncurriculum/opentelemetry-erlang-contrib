@@ -71,7 +71,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
     start_supervised!({Endpoint, pubsub_server: __MODULE__.PubSub, server: false})
 
-    OpentelemetryPhoenix.setup(adapter: :cowboy2)
+    OpentelemetryPhoenix.setup(adapter: :cowboy2, channel_events: ["heartbeat"])
 
     :ok
   end
@@ -95,29 +95,38 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(expected_counts(1)) == expected_counts(1)
   end
 
-  test "records phoenix.channel.handle_in.duration by socket and channel, however many events a client sends" do
+  test "records phoenix.channel.handle_in.duration by a listed event's name and every other event as _OTHER" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
       |> subscribe_and_join(RoomChannel, "room:1")
 
-    for n <- 1..1_000 do
-      ref = push(socket, "event:#{n}", %{})
+    for event <- ["heartbeat", "heartbeat" | Enum.map(1..1_000, &"event:#{&1}")] do
+      ref = push(socket, event, %{})
       assert_reply(ref, :ok)
     end
 
-    :otel_meter_server.force_flush()
+    assert handle_in_counts() == %{"heartbeat" => 2, "_OTHER" => 1_000}
+  end
 
-    assert_receive {:otel_metric,
-                    metric(
-                      name: :"phoenix.channel.handle_in.duration",
-                      unit: :s,
-                      data: histogram(datapoints: datapoints)
-                    )}
+  test "a later setup/1 keeps the channel events of the first" do
+    OpentelemetryPhoenix.setup(
+      adapter: :cowboy2,
+      endpoint_prefix: [:second, :endpoint],
+      channel_events: ["event:1"]
+    )
 
-    assert Enum.map(datapoints, &{histogram_datapoint(&1, :attributes), histogram_datapoint(&1, :count)}) == [
-             {%{"phoenix.socket": inspect(UserSocket), "phoenix.channel": inspect(RoomChannel)}, 1_000}
-           ]
+    {:ok, _reply, socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    for event <- ["heartbeat", "event:1"] do
+      ref = push(socket, event, %{})
+      assert_reply(ref, :ok)
+    end
+
+    assert handle_in_counts() == %{"heartbeat" => 1, "_OTHER" => 1}
   end
 
   test "a restart of the JoinedChannels server keeps counting the channels still joined" do
@@ -309,6 +318,25 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
         channels,
       {:"phoenix.socket.connection.count", %{"phoenix.socket": inspect(UserSocket)}} => 1
     }
+  end
+
+  defp handle_in_counts do
+    :otel_meter_server.force_flush()
+
+    assert_receive {:otel_metric,
+                    metric(
+                      name: :"phoenix.channel.handle_in.duration",
+                      unit: :s,
+                      data: histogram(datapoints: datapoints)
+                    )}
+
+    Map.new(datapoints, fn point ->
+      assert %{"phoenix.socket": socket, "phoenix.channel": channel, "phoenix.channel.event": event} =
+               attributes = histogram_datapoint(point, :attributes)
+
+      assert {map_size(attributes), socket, channel} == {3, inspect(UserSocket), inspect(RoomChannel)}
+      {event, histogram_datapoint(point, :count)}
+    end)
   end
 
   defp counts do
