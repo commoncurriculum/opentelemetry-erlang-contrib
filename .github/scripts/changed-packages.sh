@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ $# -lt 1 ]; then
-  echo "usage: $0 elixir|erlang [BASE HEAD]" >&2
+if [ $# -ne 1 ] && [ $# -ne 3 ]; then
+  echo "usage: $0 elixir|erlang [FROM TO]" >&2
   exit 2
 fi
 kind=$1
-base=${2:-}
-head=${3:-}
 
 packages=$("$(dirname "$0")/packages.sh" "$kind" | cut -d/ -f2)
 
-if [ -z "$base" ]; then
+if [ $# -eq 1 ]; then
   selected=$packages
 else
-  changed=$(git diff --name-only --no-renames "$base...$head")
+  changed=$(git diff --name-only --no-renames "$2" "$3")
   if grep -qxE "\.github/(workflows/$kind\.yml|$kind-test-matrix\.json|scripts/.+)" <<<"$changed"; then
     selected=$packages
   else

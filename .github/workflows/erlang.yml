@@ -26,42 +26,35 @@ jobs:
   test-matrix:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-      packages: ${{ steps.changed.outputs.packages }}
+      generic: ${{ steps.matrix.outputs.generic }}
+      generic_count: ${{ steps.matrix.outputs.generic_count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Read file
-        id: set-matrix
-        run: |
-          matrixStringifiedObject="$(jq -c . .github/erlang-test-matrix.json)"
-          echo "matrix=$matrixStringifiedObject" >> $GITHUB_OUTPUT
-      - name: Check every package has a test job
-        run: .github/scripts/check-test-jobs.sh erlang .github/workflows/erlang.yml
-      - name: Changed packages
-        id: changed
+          fetch-depth: 2
+      - name: Packages to test
+        id: matrix
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          packages="$(.github/scripts/changed-packages.sh erlang "$BASE" "$HEAD")"
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ]; then
+            .github/scripts/test-matrix.sh erlang HEAD^1 HEAD
+          else
+            .github/scripts/test-matrix.sh erlang
+          fi | tee -a "$GITHUB_OUTPUT"
 
-  opentelemetry-aws-xray:
+  test:
     needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_aws_xray')
-    env:
-      app: "opentelemetry_aws_xray"
+    if: needs.test-matrix.outputs.generic_count != '0'
     defaults:
       run:
-        working-directory: utilities/${{ env.app }}
+        working-directory: ${{ matrix.dir }}
     runs-on: ${{ matrix.os }}
-    name: Opentelemetry AWS X-Ray test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
+    name: ${{ matrix.package }} rebar3 ${{ matrix.command }} on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.generic) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,224 +68,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('utilities/{0}/rebar.config', env.app), format('utilities/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
+          key: ${{ runner.os }}-rebar3-hex-${{ matrix.package }}-${{ hashFiles(format('{0}/rebar.config', matrix.dir), format('{0}/rebar.lock', matrix.dir)) }}
+          restore-keys: ${{ runner.os }}-rebar3-hex-${{ matrix.package }}-
       - name: Test
-        run: rebar3 ct
-
-  opentelemetry-cowboy:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_cowboy')
-    env:
-      app: "opentelemetry_cowboy"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Cowboy test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/rebar.config', env.app), format('instrumentation/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-beam:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_beam')
-    env:
-      app: "opentelemetry_beam"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry BEAM test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/rebar.config', env.app), format('instrumentation/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-elli:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_elli')
-    env:
-      app: "opentelemetry_elli"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Elli test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/rebar.config', env.app), format('instrumentation/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-grpcbox:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_grpcbox')
-    env:
-      app: "opentelemetry_grpcbox"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry GRPCBox test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/rebar.config', env.app), format('instrumentation/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-telemetry:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_telemetry')
-    env:
-      app: "opentelemetry_telemetry"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Telemetry test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('utilities/{0}/rebar.config', env.app), format('utilities/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 ct
-
-  otel-http:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'otel_http')
-    env:
-      app: "otel_http"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Otel HTTP test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('utilities/{0}/rebar.config', env.app), format('utilities/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Test
-        run: rebar3 eunit
-
-  opentelemetry-process-propagator:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_process_propagator')
-    env:
-      app: "opentelemetry_process_propagator"
-    defaults:
-      run:
-        working-directory: propagators/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Process Propagator build on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache Hex packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ env.app }}-${{ hashFiles(format('propagators/{0}/rebar.config', env.app), format('propagators/{0}/rebar.lock', env.app)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ env.app }}-
-      - name: Compile and xref
-        run: rebar3 xref
+        env:
+          COMMAND: ${{ matrix.command }}
+        run: rebar3 "$COMMAND"

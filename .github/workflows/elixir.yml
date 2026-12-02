@@ -26,46 +26,45 @@ jobs:
   test-matrix:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-      packages: ${{ steps.changed.outputs.packages }}
+      packages: ${{ steps.matrix.outputs.packages }}
+      versions: ${{ steps.matrix.outputs.versions }}
+      generic: ${{ steps.matrix.outputs.generic }}
+      generic_count: ${{ steps.matrix.outputs.generic_count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Read file
-        id: set-matrix
-        run: |
-          matrixStringifiedObject="$(jq -c . .github/elixir-test-matrix.json)"
-          echo "matrix=$matrixStringifiedObject" >> $GITHUB_OUTPUT
-      - name: Check every package has a test job
-        run: .github/scripts/check-test-jobs.sh elixir .github/workflows/elixir.yml
-      - name: Changed packages
-        id: changed
+          fetch-depth: 2
+      - name: Packages to test
+        id: matrix
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
         run: |
-          packages="$(.github/scripts/changed-packages.sh elixir "$BASE" "$HEAD")"
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ]; then
+            .github/scripts/test-matrix.sh elixir HEAD^1 HEAD
+          else
+            .github/scripts/test-matrix.sh elixir
+          fi | tee -a "$GITHUB_OUTPUT"
 
-  opentelemetry-bandit:
+  test:
     needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_bandit')
-    env:
-      app: "opentelemetry_bandit"
+    if: needs.test-matrix.outputs.generic_count != '0'
     defaults:
       run:
-        working-directory: instrumentation/${{ env.app }}
+        working-directory: ${{ matrix.dir }}
     runs-on: ubuntu-26.04
-    name: Opentelemetry Bandit test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
+    name: ${{ matrix.package }} test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }}${{ matrix.variant && format(', {0}', matrix.variant) || '' }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.generic) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set variant environment
+        env:
+          VARIANT_ENV: ${{ toJSON(matrix.env) }}
+        run: jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$VARIANT_ENV" >> "$GITHUB_ENV"
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-type: strict
@@ -73,65 +72,24 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
+            ${{ matrix.dir }}/deps
+            ${{ matrix.dir }}/_build
+          key: ${{ runner.os }}-mix-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-${{ matrix.package }}-${{ matrix.env_key }}-${{ hashFiles(format('{0}/mix.lock', matrix.dir)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
-        run: mix compile --warnings-as-errors
+        env:
+          COMPILE_FLAGS: ${{ matrix.compile_flags }}
+        run: mix compile $COMPILE_FLAGS
       - name: Check formatting
         run: mix format --check-formatted
         if: matrix.check_formatted
       - name: dialyzer
         run: mix dialyzer
-      - name: Test
-        run: mix test
-
-  opentelemetry-broadway:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_broadway')
-    env:
-      app: "opentelemetry_broadway"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Broadway test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
+        if: matrix.dialyzer
       - name: Test
         run: mix test
 
@@ -147,7 +105,7 @@ jobs:
     name: Opentelemetry Dataloader test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       postgres:
         image: circleci/postgres:13.5-ram@sha256:e66508c97d327b2837a523d9644c45cda2a2689641ec8361c8beaa7cbf975ff5
@@ -169,7 +127,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -177,7 +134,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -199,7 +155,7 @@ jobs:
     name: Opentelemetry Ecto test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       postgres:
         image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
@@ -251,7 +207,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -259,231 +214,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-finch:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_finch')
-    env:
-      app: "opentelemetry_finch"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Finch test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-grpc:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_grpc')
-    env:
-      app: "opentelemetry_grpc"
-      GRPC_VERSION: ${{ matrix.grpc_version }}
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry gRPC test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }}, gRPC ${{ matrix.grpc_version }})
-    strategy:
-      fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        grpc_version: ["0", "1"]
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-grpc-${{ matrix.grpc_version }}-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-httpoison:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_httpoison')
-    env:
-      app: "opentelemetry_httpoison"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry HTTPoison test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-absinthe:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_absinthe')
-    env:
-      app: "opentelemetry_absinthe"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Absinthe test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-nebulex:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_nebulex')
-    env:
-      app: "opentelemetry_nebulex"
-      NEBULEX_VERSION: ${{ matrix.nebulex_version }}
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Nebulex test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }}, Nebulex ${{ matrix.nebulex_version }})
-    strategy:
-      fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        nebulex_version: ["2", "3"]
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-nebulex-${{ matrix.nebulex_version }}-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -505,7 +235,7 @@ jobs:
     name: Opentelemetry Oban test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       postgres:
         image: circleci/postgres:13.5-ram@sha256:e66508c97d327b2837a523d9644c45cda2a2689641ec8361c8beaa7cbf975ff5
@@ -526,7 +256,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -534,49 +263,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-phoenix:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_phoenix')
-    env:
-      app: "opentelemetry_phoenix"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Phoenix test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -598,7 +284,7 @@ jobs:
     name: Opentelemetry Redix test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       redis:
         image: redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
@@ -614,7 +300,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -622,220 +307,9 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-req:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_req')
-    env:
-      app: "opentelemetry_req"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Req test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-sqlcommenter:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_sqlcommenter')
-    env:
-      app: "opentelemetry_sqlcommenter"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry SQLCommenter test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-telemetry:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_telemetry')
-    env:
-      app: "opentelemetry_telemetry"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Telemetry test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            utilities/${{ env.app }}/deps
-            utilities/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('utilities/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-process-propagator:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_process_propagator')
-    env:
-      app: "opentelemetry_process_propagator"
-    defaults:
-      run:
-        working-directory: propagators/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Process Propagator test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            propagators/${{ env.app }}/deps
-            propagators/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('propagators/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-tesla:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_tesla')
-    env:
-      app: "opentelemetry_tesla"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Tesla test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
       - name: Check formatting
         run: mix format --check-formatted
         if: matrix.check_formatted
@@ -854,12 +328,7 @@ jobs:
     name: OpenTelemetry Xandra test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       cassandra:
         image: cassandra@sha256:5e996210152ab03e7e4af435ea853a6657954f1d6360ef1283f56cdbd8ad5020
@@ -877,7 +346,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -885,7 +353,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -907,12 +374,7 @@ jobs:
     name: OpenTelemetry MongodbDriver test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -931,7 +393,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -939,7 +400,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -961,12 +421,7 @@ jobs:
     name: OpenTelemetry Ch test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       clickhouse:
         image: clickhouse/clickhouse-server:25.8@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
@@ -985,7 +440,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -993,7 +447,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -1015,12 +468,7 @@ jobs:
     name: OpenTelemetry DBConnection test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       postgres:
         image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
@@ -1047,7 +495,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1055,49 +502,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: mix deps.get
-      - name: Compile project
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
-        if: matrix.check_formatted
-      - name: Test
-        run: mix test
-
-  opentelemetry-commanded:
-    needs: [test-matrix]
-    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_commanded')
-    env:
-      app: "opentelemetry_commanded"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ubuntu-26.04
-    name: Opentelemetry Commanded test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          elixir-version: ${{ matrix.elixir_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        id: deps-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            instrumentation/${{ env.app }}/deps
-            instrumentation/${{ env.app }}/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors
@@ -1119,12 +523,7 @@ jobs:
     name: OpenTelemetry Postgrex test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
     strategy:
       fail-fast: false
-      matrix:
-        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
-        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
-        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
-        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
-        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.versions) }}
     services:
       postgres:
         image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
@@ -1145,7 +544,6 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
-        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1153,7 +551,6 @@ jobs:
             instrumentation/${{ env.app }}/_build
           key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
       - name: Compile project
         run: mix compile --warnings-as-errors

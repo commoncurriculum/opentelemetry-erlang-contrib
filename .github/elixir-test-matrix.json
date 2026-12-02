@@ -23,5 +23,26 @@
       "elixir_version": "1.19.6",
       "otp_version": "29.1"
     }
-  ]
+  ],
+  "package_defaults": {
+    "compile_flags": "--warnings-as-errors",
+    "dialyzer": false
+  },
+  "packages": {
+    "opentelemetry_bandit": { "dialyzer": true },
+    "opentelemetry_broadway": { "compile_flags": "" },
+    "opentelemetry_finch": { "compile_flags": "" },
+    "opentelemetry_grpc": {
+      "variants": [
+        { "name": "gRPC 0", "env": { "GRPC_VERSION": "0" } },
+        { "name": "gRPC 1", "env": { "GRPC_VERSION": "1" } }
+      ]
+    },
+    "opentelemetry_nebulex": {
+      "variants": [
+        { "name": "Nebulex 2", "env": { "NEBULEX_VERSION": "2" } },
+        { "name": "Nebulex 3", "env": { "NEBULEX_VERSION": "3" } }
+      ]
+    }
+  }
 }
