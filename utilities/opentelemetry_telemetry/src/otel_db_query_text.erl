@@ -6,6 +6,10 @@
 -define(IS_SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r orelse
                       C =:= $\f orelse C =:= $\v)).
 -define(IS_DIGIT(C), (C >= $0 andalso C =< $9)).
+-define(IS_ALPHA(C), ((C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z))).
+-define(IS_PG_IDENT_START(C), (?IS_ALPHA(C) orelse C =:= $_ orelse C >= 16#80)).
+-define(IS_PG_IDENT_CONT(C), (?IS_PG_IDENT_START(C) orelse ?IS_DIGIT(C) orelse C =:= $$)).
+-define(IS_CH_WORD(C), (?IS_ALPHA(C) orelse ?IS_DIGIT(C) orelse C =:= $_)).
 
 -type dialect() :: postgresql | clickhouse.
 -type kind() :: space | comment | word | quoted | param | punct | literal | unknown.
@@ -75,86 +79,396 @@ emit([{Kind, Text} | Rest], Budget) when Budget > 0 ->
 emit(_Tokens, _Budget) ->
     [].
 
-%% Splits a statement as the database's own lexer does. Anything it does not recognise, or whose
-%% end it cannot be sure of, is one unknown token running to the end of the statement, since no
-%% text after it can be told apart from a literal.
+%% Splits a statement as the database's own lexer does: Postgres's scan.l, ClickHouse's Lexer.cpp.
+%% Anything it does not recognise, or whose end it cannot be sure of, is one unknown token running
+%% to the end of the statement, since no text after it can be told apart from a literal.
 -spec tokens(binary(), dialect()) -> [{kind(), binary()}].
-tokens(Sql, Dialect) ->
-    tokens(Sql, 0, Dialect, none, []).
+tokens(Sql, postgresql) ->
+    postgresql_tokens(Sql, 0, []);
+tokens(Sql, clickhouse) ->
+    clickhouse_tokens(Sql, 0, other, undefined, []).
 
-tokens(Sql, Pos, Dialect, Previous, Acc) ->
+postgresql_tokens(Sql, Pos, Acc) ->
     case Sql of
         <<_:Pos/binary>> ->
             lists:reverse(Acc);
         <<_:Pos/binary, Rest/binary>> ->
-            {Kind, Length} = case token(Rest, Dialect, Previous) of
-                                 unknown -> {unknown, byte_size(Rest)};
-                                 Recognised -> Recognised
-                             end,
-            Token = {Kind, binary:part(Sql, Pos, Length)},
-            tokens(Sql, Pos + Length, Dialect, Token, [Token | Acc])
+            case postgresql_token(Rest) of
+                {Kind, Length} ->
+                    postgresql_tokens(Sql, Pos + Length, [{Kind, binary:part(Rest, 0, Length)} | Acc]);
+                unknown ->
+                    lists:reverse([{unknown, Rest} | Acc])
+            end
     end.
 
-token(<<C, _/binary>> = Rest, _Dialect, _Previous) when ?IS_SPACE(C) ->
+postgresql_token(<<C, _/binary>> = Rest) when ?IS_SPACE(C) ->
     {space, span(Rest, 1, fun(B) -> ?IS_SPACE(B) end)};
-token(<<"--", _/binary>> = Rest, Dialect, _Previous) ->
-    line_comment(Rest, Dialect);
-token(<<"/*", _/binary>> = Rest, _Dialect, _Previous) ->
+postgresql_token(<<"--", _/binary>> = Rest) ->
+    line_comment(Rest, [<<"\n">>, <<"\r">>]);
+postgresql_token(<<"/*", _/binary>> = Rest) ->
     block_comment(Rest, 2, 1);
-token(<<"#", C, _/binary>> = Rest, clickhouse, _Previous) when C =:= $\s; C =:= $! ->
-    line_comment(Rest, clickhouse);
-token(<<"'", _/binary>> = Rest, postgresql, _Previous) ->
+postgresql_token(<<P, "'", _/binary>> = Rest) when P =:= $b; P =:= $B; P =:= $x; P =:= $X ->
+    case binary:match(Rest, <<"'">>, [{scope, {2, byte_size(Rest) - 2}}]) of
+        {At, 1} -> {literal, At + 1};
+        nomatch -> unknown
+    end;
+postgresql_token(<<E, "'", _/binary>> = Rest) when E =:= $e; E =:= $E ->
+    quoted(literal, Rest, 2, $', true);
+postgresql_token(<<U, "&'", _/binary>> = Rest) when U =:= $u; U =:= $U ->
+    quoted(literal, Rest, 3, $', false);
+postgresql_token(<<"'", _/binary>> = Rest) ->
     postgresql_string(Rest);
-token(<<E, "'", _/binary>> = Rest, postgresql, _Previous) when E =:= $E; E =:= $e ->
-    closed(literal, Rest, 2, $', true);
-token(<<"'", _/binary>> = Rest, clickhouse, _Previous) ->
-    closed(literal, Rest, 1, $', true);
-token(<<"\"", _/binary>> = Rest, postgresql, _Previous) ->
-    closed(quoted, Rest, 1, $", false);
-token(<<Q, _/binary>> = Rest, clickhouse, _Previous) when Q =:= $"; Q =:= $` ->
-    closed(quoted, Rest, 1, Q, true);
-token(<<"$", D, _/binary>> = Rest, postgresql, _Previous) when ?IS_DIGIT(D) ->
-    {param, span(Rest, 1, fun(B) -> ?IS_DIGIT(B) end)};
-token(<<"$", _/binary>> = Rest, postgresql, _Previous) ->
-    case span(Rest, 1, fun(B) -> B =/= $$ andalso is_word(B, postgresql) end) of
+postgresql_token(<<"$", D, _/binary>> = Rest) when ?IS_DIGIT(D) ->
+    End = span(Rest, 1, fun(B) -> ?IS_DIGIT(B) end),
+    case Rest of
+        <<_:End/binary, C, _/binary>> when ?IS_PG_IDENT_START(C) -> unknown;
+        _ -> {param, End}
+    end;
+postgresql_token(<<"$", _/binary>> = Rest) ->
+    case span(Rest, 1, fun(B) -> ?IS_PG_IDENT_START(B) orelse ?IS_DIGIT(B) end) of
         End when End < byte_size(Rest), binary_part(Rest, End, 1) =:= <<"$">> ->
             heredoc(Rest, End + 1);
         _ ->
             unknown
     end;
-token(<<"$", _/binary>> = Rest, clickhouse, _Previous) ->
-    case binary:match(Rest, <<"$">>, [{scope, {1, byte_size(Rest) - 1}}]) of
-        {End, 1} ->
-            case heredoc(Rest, End + 1) of
-                unknown -> clickhouse_dollar_word(Rest);
-                Heredoc -> Heredoc
-            end;
-        nomatch ->
-            clickhouse_dollar_word(Rest)
-    end;
-token(<<".", D, _/binary>> = Rest, _Dialect, Previous) when ?IS_DIGIT(D) ->
-    case Previous of
-        {Kind, _} when Kind =:= word; Kind =:= quoted -> {punct, 1};
-        {punct, Close} when Close =:= <<")">>; Close =:= <<"]">>; Close =:= <<"}">> -> {punct, 1};
-        _ -> {literal, number(Rest, 1)}
-    end;
-token(<<D, _/binary>> = Rest, _Dialect, _Previous) when ?IS_DIGIT(D) ->
-    {literal, number(Rest, 1)};
-token(<<C, _/binary>> = Rest, Dialect, _Previous) ->
-    case {is_word_start(C, Dialect), lists:member(C, punctuation(Dialect))} of
-        {true, _} -> {word, span(Rest, 1, fun(B) -> is_word(B, Dialect) end)};
-        {false, true} -> {punct, 1};
-        {false, false} -> unknown
+postgresql_token(<<"\"", _/binary>> = Rest) ->
+    quoted(quoted, Rest, 1, $", false);
+postgresql_token(<<U, "&\"", _/binary>> = Rest) when U =:= $u; U =:= $U ->
+    quoted(quoted, Rest, 3, $", false);
+postgresql_token(<<".", D, _/binary>> = Rest) when ?IS_DIGIT(D) ->
+    postgresql_number(Rest);
+postgresql_token(<<D, _/binary>> = Rest) when ?IS_DIGIT(D) ->
+    postgresql_number(Rest);
+postgresql_token(<<C, _/binary>> = Rest) when ?IS_PG_IDENT_START(C) ->
+    {word, span(Rest, 1, fun(B) -> ?IS_PG_IDENT_CONT(B) end)};
+postgresql_token(<<C, _/binary>>) ->
+    case lists:member(C, ",()[].;:+-*/%^<>=~!@#&|`?") of
+        true -> {punct, 1};
+        false -> unknown
     end.
 
-punctuation(postgresql) -> ",()[].;:+-*/%^<>=~!@#&|`?";
-punctuation(clickhouse) -> ",()[]{}.;:+-*/%^<>=~!@&|?".
+%% The longest numeric literal; anything that may continue it, such as the junk scan.l rejects
+%% after a number, makes it unknown.
+postgresql_number(Rest) ->
+    Length = max(postgresql_decimal(Rest), postgresql_based(Rest)),
+    case Rest of
+        <<_:Length/binary, C, _/binary>> when ?IS_PG_IDENT_CONT(C) -> unknown;
+        _ -> {literal, Length}
+    end.
 
-is_word_start(C, _Dialect) when C >= $a, C =< $z; C >= $A, C =< $Z; C =:= $_ -> true;
-is_word_start(C, postgresql) -> C >= 16#80;
-is_word_start(_C, clickhouse) -> false.
+postgresql_decimal(Rest) ->
+    Integer = decimal_digits(Rest, 0),
+    case Rest of
+        <<_:Integer/binary, "..", _/binary>> when Integer > 0 ->
+            Integer;
+        <<_:Integer/binary, ".", _/binary>> ->
+            postgresql_exponent(Rest, decimal_digits(Rest, Integer + 1));
+        _ ->
+            postgresql_exponent(Rest, Integer)
+    end.
 
-is_word(C, Dialect) -> is_word_start(C, Dialect) orelse ?IS_DIGIT(C) orelse C =:= $$.
+postgresql_exponent(Rest, Pos) ->
+    Digits = case Rest of
+                 <<_:Pos/binary, E, S, _/binary>> when (E =:= $e orelse E =:= $E),
+                                                      (S =:= $+ orelse S =:= $-) ->
+                     Pos + 2;
+                 <<_:Pos/binary, E, _/binary>> when E =:= $e; E =:= $E ->
+                     Pos + 1;
+                 _ ->
+                     Pos
+             end,
+    case decimal_digits(Rest, Digits) of
+        Digits -> Pos;
+        End -> End
+    end.
+
+decimal_digits(Rest, Pos) ->
+    case Rest of
+        <<_:Pos/binary, D, _/binary>> when ?IS_DIGIT(D) -> separated(Rest, Pos + 1, fun is_digit/1);
+        _ -> Pos
+    end.
+
+postgresql_based(<<"0", B, _/binary>> = Rest) ->
+    Digit = if
+                B =:= $x; B =:= $X -> fun is_hex_digit/1;
+                B =:= $o; B =:= $O -> fun(C) -> C >= $0 andalso C =< $7 end;
+                B =:= $b; B =:= $B -> fun(C) -> C =:= $0 orelse C =:= $1 end;
+                true -> fun(_) -> false end
+            end,
+    case separated(Rest, 2, Digit) of
+        2 -> 0;
+        End -> End
+    end;
+postgresql_based(_Rest) ->
+    0.
+
+separated(Rest, Pos, Digit) ->
+    case Rest of
+        <<_:Pos/binary, $_, D, _/binary>> ->
+            case Digit(D) of
+                true -> separated(Rest, Pos + 2, Digit);
+                false -> Pos
+            end;
+        <<_:Pos/binary, D, _/binary>> ->
+            case Digit(D) of
+                true -> separated(Rest, Pos + 1, Digit);
+                false -> Pos
+            end;
+        _ ->
+            Pos
+    end.
+
+%% With standard_conforming_strings off, Postgres reads a backslash in a plain string as an escape.
+%% A string whose end depends on that setting is unknown, so neither reading exposes a literal.
+postgresql_string(Rest) ->
+    case quoted(literal, Rest, 1, $', false) of
+        {literal, Length} = Literal ->
+            case binary:match(Rest, <<"\\">>, [{scope, {1, Length - 1}}]) =:= nomatch orelse
+                 quoted(literal, Rest, 1, $', true) =:= Literal of
+                true -> Literal;
+                false -> unknown
+            end;
+        unknown ->
+            unknown
+    end.
+
+%% Lexer.cpp reads digits after a `.` differently depending on the token before it, so Previous is
+%% dot after a `.`, value after a name, number or closing bracket, and other otherwise.
+clickhouse_tokens(Sql, Pos, Previous, Closers, Acc) ->
+    case Sql of
+        <<_:Pos/binary>> ->
+            lists:reverse(Acc);
+        <<_:Pos/binary, Rest/binary>> ->
+            Token = case Rest of
+                        <<"$", _/binary>> -> clickhouse_dollar(Sql, Pos, Closers);
+                        _ -> clickhouse_token(Rest, Pos =:= 0, Previous)
+                    end,
+            case Token of
+                unknown ->
+                    lists:reverse([{unknown, Rest} | Acc]);
+                {Kind, Length} ->
+                    Text = binary:part(Rest, 0, Length),
+                    clickhouse_tokens(Sql, Pos + Length, previous(Kind, Text, Previous), Closers,
+                                      [{Kind, Text} | Acc]);
+                {Kind, Length, Closers1} ->
+                    Text = binary:part(Rest, 0, Length),
+                    clickhouse_tokens(Sql, Pos + Length, previous(Kind, Text, Previous), Closers1,
+                                      [{Kind, Text} | Acc])
+            end
+    end.
+
+previous(Kind, _Text, Previous) when Kind =:= space; Kind =:= comment -> Previous;
+previous(Kind, _Text, _Previous) when Kind =:= word; Kind =:= quoted -> value;
+previous(literal, <<C, _/binary>>, _Previous) when ?IS_DIGIT(C); C =:= $. -> value;
+previous(punct, <<".">>, _Previous) -> dot;
+previous(punct, Close, _Previous) when Close =:= <<")">>; Close =:= <<"]">> -> value;
+previous(_Kind, _Text, _Previous) -> other.
+
+clickhouse_token(<<C, _/binary>> = Rest, _First, _Previous) when ?IS_SPACE(C) ->
+    {space, span(Rest, 1, fun(B) -> ?IS_SPACE(B) end)};
+clickhouse_token(<<D, _/binary>> = Rest, _First, Previous) when ?IS_DIGIT(D) ->
+    clickhouse_number(Rest, Previous);
+clickhouse_token(<<"'", _/binary>> = Rest, _First, _Previous) ->
+    quoted(literal, Rest, 1, $', true);
+clickhouse_token(<<Q, _/binary>> = Rest, _First, _Previous) when Q =:= $"; Q =:= $` ->
+    quoted(quoted, Rest, 1, Q, true);
+clickhouse_token(<<".", D, _/binary>> = Rest, First, Previous)
+  when First; ?IS_DIGIT(D), Previous =/= value ->
+    clickhouse_fraction(Rest);
+clickhouse_token(<<".">> = Rest, true, _Previous) ->
+    clickhouse_fraction(Rest);
+clickhouse_token(<<"--", _/binary>> = Rest, _First, _Previous) ->
+    line_comment(Rest, [<<"\n">>]);
+clickhouse_token(<<"//", _/binary>> = Rest, _First, _Previous) ->
+    line_comment(Rest, [<<"\n">>]);
+clickhouse_token(<<"/*", _/binary>> = Rest, _First, _Previous) ->
+    block_comment(Rest, 2, 1);
+clickhouse_token(<<"#", C, _/binary>> = Rest, _First, _Previous) when C =:= $\s; C =:= $! ->
+    line_comment(Rest, [<<"\n">>]);
+clickhouse_token(<<"!", C, _/binary>>, _First, _Previous) when C =:= $=; C =:= $~ ->
+    {punct, 2};
+clickhouse_token(<<"\\G", _/binary>>, _First, _Previous) ->
+    {punct, 2};
+clickhouse_token(<<C, _/binary>>, _First, _Previous) when C =:= $(; C =:= $); C =:= $[;
+                                                           C =:= $]; C =:= ${; C =:= $};
+                                                           C =:= $,; C =:= $;; C =:= $.;
+                                                           C =:= $+; C =:= $-; C =:= $*;
+                                                           C =:= $/; C =:= $%; C =:= $=;
+                                                           C =:= $~; C =:= $<; C =:= $>;
+                                                           C =:= $?; C =:= $^; C =:= $:;
+                                                           C =:= $|; C =:= $@ ->
+    {punct, 1};
+clickhouse_token(<<16#E2, 16#88, 16#92, _/binary>>, _First, _Previous) ->
+    {punct, 3};
+clickhouse_token(<<16#E2, 16#80, Open, _, _, _, _/binary>> = Rest, _First, _Previous)
+  when Open =:= 16#98; Open =:= 16#9C ->
+    case binary:match(Rest, <<16#E2, 16#80, (Open + 1)>>, [{scope, {3, byte_size(Rest) - 3}}]) of
+        {At, 3} when Open =:= 16#98 -> {literal, At + 3};
+        {At, 3} -> {quoted, At + 3};
+        nomatch -> unknown
+    end;
+clickhouse_token(<<X, "'", _, _/binary>> = Rest, _First, _Previous) when X =:= $x; X =:= $X ->
+    closed_by_quote(Rest, span(Rest, 2, fun is_hex_digit/1));
+clickhouse_token(<<B, "'", _, _/binary>> = Rest, _First, _Previous) when B =:= $b; B =:= $B ->
+    closed_by_quote(Rest, span(Rest, 2, fun(C) -> C =:= $0 orelse C =:= $1 end));
+clickhouse_token(<<C, _/binary>> = Rest, _First, _Previous) when ?IS_CH_WORD(C) ->
+    {word, span(Rest, 1, fun(B) -> ?IS_CH_WORD(B) orelse B =:= $$ end)};
+clickhouse_token(Rest, _First, _Previous) ->
+    case utf8_space(Rest, 0) of
+        0 -> unknown;
+        Length -> {space, Length}
+    end.
+
+closed_by_quote(Rest, End) ->
+    case Rest of
+        <<_:End/binary, "'", _/binary>> -> {literal, End + 1};
+        _ -> unknown
+    end.
+
+clickhouse_number(Rest, dot) ->
+    clickhouse_number_end(Rest, clickhouse_digits(Rest, 1, false, false));
+clickhouse_number(Rest, _Previous) ->
+    {Hex, Start, StartOfBlock} =
+        case Rest of
+            <<"0", X, H, _/binary>> when X =:= $x; X =:= $X ->
+                case is_hex_digit(H) of
+                    true -> {true, 2, true};
+                    false -> {false, 1, false}
+                end;
+            <<"0", B, D, _/binary>> when (B =:= $b orelse B =:= $B), (D =:= $0 orelse D =:= $1) ->
+                {false, 2, true};
+            _ ->
+                {false, 1, false}
+        end,
+    Integer = clickhouse_digits(Rest, Start, StartOfBlock, Hex),
+    Fraction = case Rest of
+                   <<_:Integer/binary, ".", _/binary>> ->
+                       clickhouse_digits(Rest, Integer + 1, true, Hex);
+                   _ ->
+                       Integer
+               end,
+    clickhouse_number_end(Rest, clickhouse_exponent(Rest, Fraction, Hex)).
+
+clickhouse_fraction(Rest) ->
+    {literal, clickhouse_exponent(Rest, clickhouse_digits(Rest, 1, true, false), false)}.
+
+clickhouse_exponent(Rest, Pos, Hex) ->
+    case Rest of
+        <<_:Pos/binary, E, _, _/binary>> when Hex, E =:= $p orelse E =:= $P;
+                                             not Hex, E =:= $e orelse E =:= $E ->
+            Sign = case Rest of
+                       <<_:(Pos + 1)/binary, S, _, _/binary>> when S =:= $-; S =:= $+ -> Pos + 2;
+                       _ -> Pos + 1
+                   end,
+            clickhouse_digits(Rest, Sign, true, false);
+        _ ->
+            Pos
+    end.
+
+clickhouse_digits(Rest, Pos, StartOfBlock, Hex) ->
+    Digit = case Hex of
+                true -> fun is_hex_digit/1;
+                false -> fun is_digit/1
+            end,
+    case Rest of
+        <<_:Pos/binary, $_, D, _/binary>> when not StartOfBlock ->
+            case Digit(D) of
+                true -> clickhouse_digits(Rest, Pos + 1, false, Hex);
+                false -> Pos
+            end;
+        <<_:Pos/binary, D, _/binary>> ->
+            case Digit(D) of
+                true -> clickhouse_digits(Rest, Pos + 1, false, Hex);
+                false -> Pos
+            end;
+        _ ->
+            Pos
+    end.
+
+clickhouse_number_end(Rest, Pos) ->
+    case Rest of
+        <<_:Pos/binary, C, _/binary>> when ?IS_CH_WORD(C) ->
+            End = span(Rest, Pos + 1, fun(B) -> ?IS_CH_WORD(B) end),
+            case span(Rest, 0, fun(B) -> ?IS_CH_WORD(B) orelse B =:= $$ end) >= End of
+                true -> {word, End};
+                false -> unknown
+            end;
+        _ ->
+            {literal, Pos}
+    end.
+
+%% A `$` opens a heredoc when the bytes up to the next `$` are a word and the tag appears again
+%% later. Closers, built the first time a tag is a word, maps each tag that appears more than once
+%% to where it appears, so finding where a heredoc ends never scans the statement again.
+clickhouse_dollar(Sql, Pos, Closers) ->
+    <<_:Pos/binary, Rest/binary>> = Sql,
+    case binary:match(Rest, <<"$">>, [{scope, {1, byte_size(Rest) - 1}}]) of
+        {TagEnd, 1} ->
+            Tag = binary:part(Rest, 1, TagEnd - 1),
+            case is_clickhouse_word(Tag) of
+                true -> clickhouse_heredoc(Rest, Pos, Tag, TagEnd, heredoc_closers(Sql, Closers));
+                false -> clickhouse_dollar_word(Rest, Closers)
+            end;
+        nomatch ->
+            clickhouse_dollar_word(Rest, Closers)
+    end.
+
+clickhouse_heredoc(Rest, Pos, Tag, TagEnd, Closers) ->
+    case lists:dropwhile(fun(At) -> At =< Pos + TagEnd end, maps:get(Tag, Closers, [])) of
+        [At | _] = Ats -> {literal, At - Pos + TagEnd + 1, Closers#{Tag := Ats}};
+        [] -> clickhouse_dollar_word(Rest, Closers)
+    end.
+
+clickhouse_dollar_word(<<"$", C, _/binary>> = Rest, Closers) when ?IS_CH_WORD(C) ->
+    {word, span(Rest, 1, fun(B) -> ?IS_CH_WORD(B) orelse B =:= $$ end), Closers};
+clickhouse_dollar_word(_Rest, Closers) ->
+    {punct, 1, Closers}.
+
+heredoc_closers(Sql, undefined) ->
+    Dollars = [At || {At, 1} <- binary:matches(Sql, <<"$">>)],
+    Tags = lists:sort([{Tag, Open} || {Open, Close} <- lists:zip(lists:droplast(Dollars), tl(Dollars)),
+                                      Tag <- [binary:part(Sql, Open + 1, Close - Open - 1)],
+                                      is_clickhouse_word(Tag)]),
+    repeated_tags(Tags, #{});
+heredoc_closers(_Sql, Closers) ->
+    Closers.
+
+repeated_tags([{Tag, _} | _] = Tags, Closers) ->
+    {Same, Rest} = lists:splitwith(fun({T, _}) -> T =:= Tag end, Tags),
+    case Same of
+        [_, _ | _] -> repeated_tags(Rest, Closers#{Tag => [At || {_, At} <- Same]});
+        _ -> repeated_tags(Rest, Closers)
+    end;
+repeated_tags([], Closers) ->
+    Closers.
+
+is_clickhouse_word(<<C, Rest/binary>>) when ?IS_CH_WORD(C) -> is_clickhouse_word(Rest);
+is_clickhouse_word(<<>>) -> true;
+is_clickhouse_word(_Tag) -> false.
+
+utf8_space(Rest, Pos) ->
+    case Rest of
+        <<_:Pos/binary, C, _/binary>> when ?IS_SPACE(C) ->
+            utf8_space(Rest, Pos + 1);
+        <<_:Pos/binary, 16#C2, C, _/binary>> when C =:= 16#85; C =:= 16#A0 ->
+            utf8_space(Rest, Pos + 2);
+        <<_:Pos/binary, A, B, C, _/binary>>
+          when A =:= 16#E1, B =:= 16#A0, C =:= 16#8E;
+               A =:= 16#E2, B =:= 16#80, C >= 16#80, C =< 16#8D;
+               A =:= 16#E2, B =:= 16#80, C >= 16#A8, C =< 16#A9;
+               A =:= 16#E2, B =:= 16#80, C =:= 16#AF;
+               A =:= 16#E2, B =:= 16#81, C =:= 16#9F;
+               A =:= 16#E2, B =:= 16#81, C =:= 16#A0;
+               A =:= 16#E3, B =:= 16#80, C =:= 16#80;
+               A =:= 16#EF, B =:= 16#BB, C =:= 16#BF ->
+            utf8_space(Rest, Pos + 3);
+        _ ->
+            Pos
+    end.
+
+is_digit(C) -> ?IS_DIGIT(C).
+
+is_hex_digit(C) -> ?IS_DIGIT(C) orelse (C >= $a andalso C =< $f) orelse (C >= $A andalso C =< $F).
 
 span(Bin, Pos, Pred) ->
     case Bin of
@@ -167,25 +481,7 @@ span(Bin, Pos, Pred) ->
             Pos
     end.
 
-%% Takes every byte that may continue a number (a separator, a base prefix, an exponent's sign)
-%% and any the database would reject as junk after one.
-number(Bin, Pos) ->
-    case Bin of
-        <<_:(Pos - 1)/binary, E, S, _/binary>> when (E =:= $e orelse E =:= $E),
-                                                   (S =:= $+ orelse S =:= $-) ->
-            number(Bin, Pos + 1);
-        <<_:Pos/binary, C, _/binary>> when ?IS_DIGIT(C); C >= $a, C =< $z; C >= $A, C =< $Z;
-                                           C =:= $_; C =:= $.; C >= 16#80 ->
-            number(Bin, Pos + 1);
-        _ ->
-            Pos
-    end.
-
-line_comment(Rest, Dialect) ->
-    Ends = case Dialect of
-               postgresql -> [<<"\n">>, <<"\r">>];
-               clickhouse -> [<<"\n">>]
-           end,
+line_comment(Rest, Ends) ->
     case binary:match(Rest, Ends) of
         {End, _} -> {comment, End};
         nomatch -> {comment, byte_size(Rest)}
@@ -207,30 +503,8 @@ heredoc(Rest, TagLength) ->
         nomatch -> unknown
     end.
 
-clickhouse_dollar_word(<<"$", C, _/binary>> = Rest) ->
-    case is_word(C, clickhouse) of
-        true -> {word, span(Rest, 1, fun(B) -> is_word(B, clickhouse) end)};
-        false -> unknown
-    end;
-clickhouse_dollar_word(_Rest) ->
-    unknown.
-
-%% With standard_conforming_strings off, Postgres reads a backslash in a plain string as an escape.
-%% A string whose end depends on that setting is unknown, so neither reading exposes a literal.
-postgresql_string(Rest) ->
-    case closed(literal, Rest, 1, $', false) of
-        {literal, Length} = Literal ->
-            case binary:match(Rest, <<"\\">>, [{scope, {1, Length - 1}}]) =:= nomatch orelse
-                 closed(literal, Rest, 1, $', true) =:= Literal of
-                true -> Literal;
-                false -> unknown
-            end;
-        unknown ->
-            unknown
-    end.
-
 %% A doubled quote stays inside; with Escapes, so does any byte after a backslash.
-closed(Kind, Rest, Pos, Quote, Escapes) ->
+quoted(Kind, Rest, Pos, Quote, Escapes) ->
     <<_:Pos/binary, Inside/binary>> = Rest,
     case close(Quote, Escapes, Inside, Pos) of
         unknown -> unknown;

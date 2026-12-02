@@ -81,6 +81,59 @@ defmodule OtelDbQueryTextTest do
     end
   end
 
+  defp outputs(sql, dialect) do
+    {attributes, text} = :otel_db_query_text.attributes(sql, nil, :obfuscated, dialect)
+
+    [
+      text[:"db.query.text"],
+      attributes[:"db.query.summary"],
+      attributes[:"db.collection.name"]
+    ]
+  end
+
+  test "no ClickHouse comment, heredoc tag or number the lexer reads differently exposes a literal" do
+    for {dialect, sql, secret, text} <- [
+          {:clickhouse, "SELECT 1 // '\n, 'FROM hunter2'", "hunter2", "SELECT ? // '\n, ?"},
+          {:clickhouse, "SELECT 1 // it's a comment\n, 'secret'", "secret",
+           "SELECT ? // it's a comment\n, ?"},
+          {:clickhouse,
+           "SELECT $a, $b, '$a, $' AS c, 'FROM hunter2' AS d FROM (SELECT 1 AS $a, 2 AS $b)",
+           "hunter2", "SELECT $a, $b, ? AS c, ? AS d FROM (SELECT ? AS $a, ? AS $b)"},
+          {:clickhouse, "SELECT 0x1e--'\n, 'hunter2' AS c", "hunter2", "SELECT ?--'\n, ? AS c"},
+          {:postgresql, "SELECT 0x1e--'\n, 'hunter2' AS c", "hunter2", "SELECT ?--'\n, ? AS c"},
+          {:clickhouse, "SELECT x'4\\' , 'hunter2' --'", "hunter2", "SELECT ?"}
+        ] do
+      assert obfuscated(sql, dialect) == text
+
+      for output <- outputs(sql, dialect), output != nil do
+        refute output =~ secret
+      end
+    end
+  end
+
+  test "ClickHouse statements are split as Lexer.cpp splits them" do
+    for {sql, text} <- [
+          {"SELECT $a$it's$a$, $$x$$, $a, $1, $", "SELECT ?, ?, $a, $1, $"},
+          {"SELECT x.1.1, (1, 2).2, 1e5x, 0x1p-2, 1_000.5e+3",
+           "SELECT x.?.?, (?, ?).?, 1e5x, ?, ?"},
+          {".5 + 1", "? + ?"},
+          {"SELECT ‘it’, “a b”, 1 − 2, x", "SELECT ?, “a b”, ? − ?, x"},
+          {"SELECT 1 & hunter2", "SELECT ? ?"},
+          {"SELECT 1 ! hunter2", "SELECT ? ?"}
+        ] do
+      assert obfuscated(sql, :clickhouse) == text
+    end
+  end
+
+  test "Postgres bit, hex and Unicode strings are one literal, and junk after a number hides the rest" do
+    assert obfuscated("SELECT B'1\\' , X'1F', U&'d\\0061t', E'a\\nb', t.1") ==
+             "SELECT ? , ?, ?, ?, t?"
+
+    assert obfuscated("SELECT 0x1g, 'hunter2'") == "SELECT ?"
+    assert obfuscated("SELECT $1abc, 'hunter2'") == "SELECT ?"
+    assert obfuscated("SELECT 1$a$ hunter2 $a$") == "SELECT ?"
+  end
+
   test "a literal running to the end of the statement is replaced, even after a backslash" do
     assert obfuscated("SELECT * FROM t WHERE pw = 'hunter2\\", :clickhouse) ==
              "SELECT * FROM t WHERE pw = ?"
@@ -242,5 +295,20 @@ defmodule OtelDbQueryTextTest do
     {large_us, _} = :timer.tc(fn -> obfuscated(large) end)
 
     assert large_us / small_us < 40, "#{small_us}us for 10k literals, #{large_us}us for 160k"
+  end
+
+  test "ClickHouse time grows linearly with the number of dollar signs" do
+    for word <- [&"$a#{&1}", &"$a#{&1}$"] do
+      statement = fn n -> "SELECT " <> Enum.map_join(1..n, " ", word) end
+
+      time = fn sql ->
+        Enum.min(for _ <- 1..3, do: elem(:timer.tc(fn -> obfuscated(sql, :clickhouse) end), 0))
+      end
+
+      small_us = time.(statement.(4_000))
+      large_us = time.(statement.(64_000))
+
+      assert large_us / small_us < 64, "#{small_us}us for 4k, #{large_us}us for 64k"
+    end
   end
 end

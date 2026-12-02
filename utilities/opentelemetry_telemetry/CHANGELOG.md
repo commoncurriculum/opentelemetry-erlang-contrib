@@ -12,13 +12,15 @@
 ### Fixes
 
 * `otel_db_query_text` takes the statement's dialect (`postgresql` or `clickhouse`) and reads it
-  with one lexer that follows that database's rules, for both `db.query.text` and
-  `db.query.summary`. Only comments, identifiers, keywords, operators, punctuation and bind
-  parameters are kept; text it does not recognise, an unterminated literal, or a Postgres string
-  whose end depends on `standard_conforming_strings` hides the rest of the statement. Nested
-  comments, ClickHouse `#` comments and backslash-escaped identifiers, Postgres dollar quotes and
-  identifiers with non-ASCII bytes, and numbers with `_`, `0b`, `0o` or `0x` no longer expose a
-  literal, and a statement that is not valid UTF-8 no longer loses its attributes.
+  with a lexer transcribed from that database's own (Postgres `scan.l`, ClickHouse `Lexer.cpp`),
+  for both `db.query.text` and `db.query.summary`. Only comments, identifiers, keywords,
+  operators, punctuation and bind parameters are kept; text the database's lexer rejects, an
+  unterminated literal, or a Postgres string whose end depends on `standard_conforming_strings`
+  hides the rest of the statement. Nested comments, ClickHouse `#` and `//` comments, heredocs,
+  `x'…'` strings and backslash-escaped identifiers, Postgres dollar quotes and identifiers with
+  non-ASCII bytes, and numbers with `_`, `0b`, `0o` or `0x` (such as `0x1e--'`) no longer expose
+  a literal, and a statement that is not valid UTF-8 no longer loses its attributes. Postgres
+  `E'a\nb'`, `B'…'`, `X'…'` and `U&'…'` are now a single `?`, and ClickHouse `t.1` is `t.?`.
 
 * `otel_db_client` parents a query on the nearest of `$callers` with a context, not only the first.
   A process that only relays work, such as the server Cachex 4.1 runs a fetch fallback under, no
