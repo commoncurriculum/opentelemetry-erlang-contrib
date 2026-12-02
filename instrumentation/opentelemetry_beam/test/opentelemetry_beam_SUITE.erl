@@ -20,6 +20,7 @@ all() ->
         persistent_terms,
         dets_count_never_starts_the_dets_server,
         large_heap,
+        large_heap_memory_counts_the_off_heap_message_queue,
         long_gc,
         long_schedule,
         busy_port,
@@ -170,10 +171,37 @@ large_heap(_Config) ->
                    'beam.process.initial_call' := <<"erlang:apply/2">>,
                    'beam.process.message_queue.length' := 0},
                  Attributes),
-    ?assert(maps:get('beam.process.memory', Attributes) >= 20000000),
+    ?assert(maps:get('beam.process.heap.memory', Attributes) >= 20000000),
+    ?assert(is_integer(maps:get('beam.process.memory', Attributes))),
     ?assertEqual(list_to_binary(pid_to_list(Pid)), maps:get('beam.process.pid', Attributes)),
     ?assertMatch(<<_/binary>>, maps:get('code.stacktrace', Attributes)),
     ok.
+
+large_heap_memory_counts_the_off_heap_message_queue(_Config) ->
+    start_system_monitor(large_heap_bytes, 20000000),
+    Self = self(),
+    Pid = spawn_link(fun() ->
+                             _ = process_flag(message_queue_data, off_heap),
+                             Self ! queue_off_heap,
+                             receive build -> ok end,
+                             Big = lists:seq(1, 1500000),
+                             erlang:garbage_collect(),
+                             receive stop -> length(Big) end
+                     end),
+    receive queue_off_heap -> ok end,
+    Message = lists:seq(1, 25000),
+    [Pid ! {filler, Message} || _ <- lists:seq(1, 200)],
+    QueuedBytes = 200 * erts_debug:flat_size(Message) * erlang:system_info(wordsize),
+    Pid ! build,
+    {Attributes, _} = receive_span(<<"beam.process.large_heap">>),
+    unlink(Pid),
+    exit(Pid, kill),
+    stop_system_monitor(large_heap_bytes),
+    ?assert(maps:get('beam.process.heap.memory', Attributes) >= 20000000),
+    ?assert(maps:get('beam.process.memory', Attributes) >= QueuedBytes,
+            {maps:get('beam.process.memory', Attributes), QueuedBytes}),
+    ?assert(maps:get('beam.process.heap.memory', Attributes) < QueuedBytes,
+            {maps:get('beam.process.heap.memory', Attributes), QueuedBytes}).
 
 long_gc(_Config) ->
     start_system_monitor(long_gc_ms, 1),
@@ -630,7 +658,7 @@ the_v4_configuration_keeps_every_behaviour(_Config) ->
         unlink(Pid),
         Pid ! stop,
         ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_v4">>}, LargeHeap),
-        ?assert(maps:get('beam.process.memory', LargeHeap) >= 250000000),
+        ?assert(maps:get('beam.process.heap.memory', LargeHeap) >= 250000000),
         ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_v4">>,
                        'beam.process.max_heap_size' := 250000000}, MaxHeapSize),
         ok = application:stop(opentelemetry_beam),

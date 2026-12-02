@@ -33,8 +33,9 @@
   `long_message_queue` and `max_heap_size_bytes` are taken from OTP 27, by version.
 * `beam.dets.count` no longer starts the `dets` server under `kernel_safe_sup`; it is 0 while the
   server is not running.
-* `beam.process.large_heap`'s `beam.process.memory` is the heap the garbage collection left, from
-  the event, not the process's memory when the span is made.
+* `beam.process.large_heap` adds `beam.process.heap.memory`: the heap the garbage collection left
+  (heap, old heap and heap fragments), from the event. `beam.process.memory` stays the process's
+  whole memory, its message queue included, when the span is made.
 * Memory attributes use `beam.memory.type` (`system`, `processes`, `atom`, `binary`, `code`,
   `ets`, `other`) and `beam.memory.state` (`used`, `free`) instead of the bare `kind` and
   `usage` keys.

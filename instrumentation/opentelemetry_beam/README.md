@@ -20,7 +20,7 @@ The same process and event are reported at most once a minute. Enable each event
 
 | Setting | Span | Fires when | Extra attributes |
 |---|---|---|---|
-| `large_heap_bytes` | `beam.process.large_heap` | a garbage collection leaves a process's heap over this many bytes (off-heap binaries are not counted) | `beam.process.memory` is the heap the garbage collection left, in bytes |
+| `large_heap_bytes` | `beam.process.large_heap` | a garbage collection leaves a process's heap over this many bytes (off-heap binaries are not counted) | `beam.process.heap.memory`, the heap the garbage collection left (heap, old heap and heap fragments, in bytes) |
 | `long_gc_ms` | `beam.process.long_gc` | a garbage collection takes at least this many milliseconds | `beam.process.gc.duration` (seconds) |
 | `long_schedule_ms` | `beam.process.long_schedule` | a process or port runs this many milliseconds without yielding | `beam.process.schedule.duration` (seconds), `beam.process.schedule.in`, `beam.process.schedule.out` |
 | `busy_port => true` | `beam.process.busy_port` | a process is suspended sending to a busy port | `beam.port.id`, `beam.port.name` |

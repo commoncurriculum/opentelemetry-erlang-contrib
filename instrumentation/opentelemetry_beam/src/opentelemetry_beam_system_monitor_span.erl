@@ -50,12 +50,11 @@ process_attributes(Name, InitialCall, Dictionary) ->
         _ -> Attributes#{'beam.process.registered_name' => atom_to_binary(Name)}
     end.
 
-%% The process can shrink between the event and the report, so large_heap's memory is the heap the
-%% garbage collection left, from the event.
+%% The process can shrink between the event and the report, so the heap comes from the event.
 event_attributes(large_heap, Info) ->
     Words = lists:sum([proplists:get_value(Key, Info, 0)
                        || Key <- [heap_block_size, old_heap_block_size, mbuf_size]]),
-    #{'beam.process.memory' => Words * erlang:system_info(wordsize)};
+    #{'beam.process.heap.memory' => Words * erlang:system_info(wordsize)};
 event_attributes(long_gc, Info) ->
     #{'beam.process.gc.duration' => proplists:get_value(timeout, Info) / 1000};
 event_attributes(long_schedule, Info) ->
