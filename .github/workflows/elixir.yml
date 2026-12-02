@@ -10,6 +10,11 @@ on:
     branches:
       - "main"
 
+  schedule:
+    - cron: "0 6 * * 1"
+
+  workflow_dispatch:
+
 permissions:
   contents: read
 
@@ -36,14 +41,19 @@ jobs:
       - name: Changed packages
         id: changed
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git diff --name-only "$BASE...$HEAD" > changed.txt
-          {
-            awk -F/ '$1 ~ /^(instrumentation|utilities|propagators|exporters)$/ && NF > 2 {print $2}' changed.txt
-            if grep -qxE '\.github/(workflows/elixir\.yml|elixir-test-matrix\.json)' changed.txt; then echo all; fi
-          } | sort -u | jq -R . | jq -sc . > packages.json
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only --no-renames "$BASE...$HEAD" > changed.txt
+            {
+              awk -F/ '$1 ~ /^(instrumentation|utilities|propagators)$/ && NF > 2 {print $2}' changed.txt
+              if grep -qxE '\.github/(workflows/elixir\.yml|elixir-test-matrix\.json)' changed.txt; then echo all; fi
+            } | sort -u | jq -R . | jq -sc . > packages.json
+          else
+            echo '["all"]' > packages.json
+          fi
           echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
 
   opentelemetry-bandit:
