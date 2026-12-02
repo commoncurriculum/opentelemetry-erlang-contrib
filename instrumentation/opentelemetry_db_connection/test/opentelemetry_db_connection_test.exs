@@ -241,17 +241,10 @@ defmodule OpentelemetryDBConnectionTest do
 
   @tag :capture_log
   test "connections that are not connected are not counted as used" do
-    start_supervised!(
-      {Postgrex,
-       hostname: "localhost",
-       port: 1,
-       username: "postgres",
-       password: "postgres",
-       database: "postgres",
-       label: "otel_unreachable_pool",
-       pool_size: 3},
-      id: "otel_unreachable_pool"
-    )
+    pool = postgres(label: "otel_unreachable_pool", port: 1, pool_size: 3)
+
+    tracked? = fn -> :ets.member(OpentelemetryDBConnection.Pools, pool) end
+    assert Enum.any?(1..100, fn _ -> tracked?.() || (Process.sleep(20) && false) end)
 
     attributes = %{
       "db.client.connection.pool.name": "otel_unreachable_pool",

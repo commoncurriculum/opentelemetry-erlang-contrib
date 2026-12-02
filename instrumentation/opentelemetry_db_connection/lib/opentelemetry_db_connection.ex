@@ -36,7 +36,8 @@ defmodule OpentelemetryDBConnection do
   over the pools that share a name:
 
     * `db.client.connection.count` - connections ready in the pool (`db.client.connection.state`
-      `idle`) and the rest of the pool's size (`used`)
+      `idle`) and connections checked out of it (`used`); a connection that is not connected is
+      neither
     * `db.client.connection.max` - the pool's size
     * `db.client.connection.pending_requests` - callers queued for a connection
 

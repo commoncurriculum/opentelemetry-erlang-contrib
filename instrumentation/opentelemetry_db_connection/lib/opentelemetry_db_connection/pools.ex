@@ -40,10 +40,13 @@ defmodule OpentelemetryDBConnection.Pools do
   end
 
   defp connection_metrics(pool) do
-    [%{ready_conn_count: idle, checked_out_conn_count: used, checkout_queue_length: pending}] =
-      DBConnection.ConnectionPool.get_connection_metrics(pool)
+    case DBConnection.ConnectionPool.get_connection_metrics(pool) do
+      [%{ready_conn_count: idle, checked_out_conn_count: used, checkout_queue_length: pending}] ->
+        {:ok, idle, used, pending}
 
-    {:ok, idle, used, pending}
+      _ ->
+        :error
+    end
   catch
     :exit, _reason -> :error
   end
