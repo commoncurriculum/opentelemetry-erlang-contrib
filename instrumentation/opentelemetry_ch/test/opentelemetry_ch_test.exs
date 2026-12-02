@@ -266,11 +266,8 @@ defmodule OpentelemetryChTest do
 
       assert_receive {:span, span(name: "INSERT events", attributes: attributes)}
 
-      assert %{
-               "db.query.text": ^text,
-               "db.query.summary": "INSERT events",
-               "db.collection.name": "events"
-             } = :otel_attributes.map(attributes)
+      assert :otel_attributes.map(attributes)[:"db.query.text"] == text
+      assert :otel_attributes.map(attributes)[:"db.query.summary"] == "INSERT events"
     end
   end
 

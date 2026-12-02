@@ -25,13 +25,12 @@ defmodule OpentelemetryPostgrex do
 
     * `db.system.name` - `postgresql`
     * `db.namespace` - the database the connection uses
-    * `db.collection.name` - the one table the statement names, as written there with any database
-      prefix, else the query's `:source` option, which Ecto sets; left out when the statement names
-      more than one table
+    * `db.collection.name` - the query's `:source` option, which Ecto sets; never read from the
+      statement, which may name several tables
     * `db.operation.name` - the command the server reported it ran, such as `INSERT`; left out when
       it reported none
-    * `db.query.summary` - each operation of the statement followed by the tables it names, such
-      as `SELECT users` or `INSERT orders SELECT carts`
+    * `db.query.summary` - each operation of the statement followed by the tables it names, as
+      written there, such as `SELECT users` or `INSERT orders SELECT carts`
     * `db.query.text` - the statement, sanitized unless `query_sanitization: false`; left out
       when `opt_out_attrs` names it
     * `server.address` and `server.port` - the server; the port is left out when it is 5432,

@@ -108,14 +108,14 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.response.returned_rows": 1} = :otel_attributes.map(attributes)
   end
 
-  test "the summary names every operation and table, and the source is the collection only when the statement names one table",
+  test "the summary names every operation and table as written, and the collection is the source",
        %{conn: conn} do
     OpentelemetryPostgrex.setup()
 
     Postgrex.query!(conn, "with t as (select 1) select * from t", [], source: "t")
-    assert_receive {:span, span(name: "SELECT SELECT t", attributes: attributes)}
+    assert_receive {:span, span(name: "select select t", attributes: attributes)}
     attributes = :otel_attributes.map(attributes)
-    assert %{"db.query.summary": "SELECT SELECT t", "db.collection.name": "t"} = attributes
+    assert %{"db.query.summary": "select select t", "db.collection.name": "t"} = attributes
     assert %{"db.operation.name": "SELECT"} = attributes
 
     Postgrex.query!(
@@ -126,7 +126,7 @@ defmodule OpentelemetryPostgrexTest do
     )
 
     assert_receive {:span, span(name: "SELECT otel_events pg_tables", attributes: attributes)}
-    refute Map.has_key?(:otel_attributes.map(attributes), :"db.collection.name")
+    assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
   end
 
   test "a transaction's BEGIN and COMMIT are spans", %{conn: conn} do
