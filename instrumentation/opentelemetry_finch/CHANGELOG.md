@@ -8,10 +8,8 @@
   `http.client.open_connections` (`http.connection.state` `active`) for each HTTP/1 pool started
   with `start_pool_metrics?: true`, by `server.address`, `server.port` and `url.scheme`. Adds a
   dependency on `opentelemetry_api_experimental`.
-  Pool metrics need finch 0.22 or later: `Finch.get_pool_status(name, :default)` arrived in 0.21,
-  and 0.22 keyed its results by `%Finch.Pool{}` and added `Finch.Pool.new/1`. On older finch,
-  `setup/1` raises `ArgumentError` when given `pool_metrics`. `finch` is still not a dependency of
-  this package, so it puts no constraint on the finch version an application uses for spans.
+  `pool_metrics` requires finch 0.22 or later: on older finch, `setup/1` raises `ArgumentError`.
+  Spans don't depend on pool metrics support and work with finch 0.15 or later.
 
 ### Changed
 

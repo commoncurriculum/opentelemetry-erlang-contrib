@@ -10,19 +10,16 @@ defmodule OpentelemetryFinch.PoolMetricsUnsupportedFinchTest do
 
   @moduletag :finch_without_pool_metrics
 
-  test "setup with pool_metrics raises naming the finch version, and registers nothing" do
+  test "setup with pool_metrics raises, and registers nothing" do
     :telemetry.detach({OpentelemetryFinch, :request_stop})
     Process.register(self(), :opentelemetry_finch_metrics)
-    version = :finch |> Application.spec(:vsn) |> to_string()
 
-    error =
-      assert_raise ArgumentError, fn ->
-        OpentelemetryFinch.setup(pool_metrics: [name: MetricsFinch, pools: [:default]])
-      end
-
-    assert error.message ==
-             "OpentelemetryFinch pool_metrics requires finch >= 0.22.0, found #{version}. " <>
-               "Upgrade finch or remove the pool_metrics option."
+    assert_raise ArgumentError,
+                 "OpentelemetryFinch pool_metrics requires finch 0.22 or later. " <>
+                   "Upgrade finch or remove the pool_metrics option.",
+                 fn ->
+                   OpentelemetryFinch.setup(pool_metrics: [name: MetricsFinch, pools: [:default]])
+                 end
 
     assert :telemetry.list_handlers([:finch, :request, :stop]) == []
 

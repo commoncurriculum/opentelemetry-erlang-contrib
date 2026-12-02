@@ -3,6 +3,8 @@ defmodule OpentelemetryFinch do
   OpentelemetryFinch uses [telemetry](https://hexdocs.pm/telemetry/) handlers to
   create `OpenTelemetry` spans.
 
+  Spans need finch 0.15 or later. The `pool_metrics` option needs finch 0.22 or later.
+
   ## Usage
 
   In your application start:
