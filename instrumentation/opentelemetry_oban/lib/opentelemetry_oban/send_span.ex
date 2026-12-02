@@ -9,6 +9,8 @@ defmodule OpentelemetryOban.SendSpan do
 
   require Logger
 
+  defguardp is_stream(value) when is_struct(value, Stream) or is_function(value, 2)
+
   def start(%Changeset{} = changeset) do
     queue = Changeset.get_field(changeset, :queue)
     worker = Changeset.get_field(changeset, :worker)
@@ -21,55 +23,83 @@ defmodule OpentelemetryOban.SendSpan do
      })}
   end
 
-  def start_batch(%{changesets: changesets}), do: start_batch(changesets)
+  # Returns how to name the span of anything `Oban.insert_all` takes, and how to map each of its
+  # changesets without changing its shape, or `:error` for anything else. A stream or function
+  # is named `send` until `record_insert_all/2`, so it is only evaluated once, by Oban.
+  def batch(%{changesets: changesets} = wrapper)
+      when is_list(changesets) or is_stream(changesets) or is_function(changesets, 1) do
+    {:ok, describe, map} = batch(changesets)
+    {:ok, describe, &%{wrapper | changesets: map.(&1)}}
+  end
 
-  def start_batch(changesets) when is_list(changesets) do
-    if all_changesets?(changesets) do
-      {batch_name(Enum.map(changesets, &Changeset.get_field(&1, :worker))),
-       Map.put(
-         common_attributes(),
-         MessagingAttributes.messaging_batch_message_count(),
-         length(changesets)
-       )}
+  def batch(changesets) when is_list(changesets) do
+    if changesets?(changesets) do
+      {:ok, fn -> describe_list(changesets) end, &Enum.map(changesets, &1)}
     else
-      {"send", common_attributes()}
+      {:ok, &unnamed/0, fn _fun -> changesets end}
     end
   end
 
-  # Naming a stream's batch here would evaluate the stream twice; record_insert_all/2 names it.
-  def start_batch(_stream_or_fun), do: {"send", common_attributes()}
+  def batch(fun) when is_function(fun, 1),
+    do: {:ok, &unnamed/0, fn map -> fn changes -> map_batch(fun.(changes), map) end end}
 
-  defp all_changesets?([]), do: true
-  defp all_changesets?([%Changeset{} | rest]), do: all_changesets?(rest)
-  defp all_changesets?(_not_a_changeset_or_improper_tail), do: false
+  def batch(stream) when is_stream(stream), do: {:ok, &unnamed/0, &Stream.map(stream, &1)}
+
+  def batch(_not_insertable), do: :error
+
+  defp map_batch(changesets, fun) do
+    case batch(changesets) do
+      {:ok, _describe, map} -> map.(fun)
+      :error -> changesets
+    end
+  end
+
+  defp changesets?([]), do: true
+  defp changesets?([%Changeset{} | rest]), do: changesets?(rest)
+  defp changesets?(_not_a_changeset_or_improper_tail), do: false
+
+  defp describe_list(changesets) do
+    {batch_name(Enum.map(changesets, &Changeset.get_field(&1, :worker))),
+     Map.put(
+       common_attributes(),
+       MessagingAttributes.messaging_batch_message_count(),
+       length(changesets)
+     )}
+  end
+
+  defp unnamed, do: {"send", common_attributes()}
 
   def record_insert(ctx, %Changeset{} = changeset, job) do
-    guard(fn ->
-      case job do
-        %Oban.Job{} -> record_inserted(ctx, job)
-        nil -> record_rejected(ctx, changeset)
-      end
-    end)
+    case job do
+      %Oban.Job{} -> record_inserted(ctx, job)
+      nil -> record_rejected(ctx, changeset)
+    end
   end
 
-  def record_insert_all(ctx, jobs) do
-    guard(fn ->
-      if is_list(jobs) do
-        Span.update_name(ctx, batch_name(Enum.map(jobs, & &1.worker)))
-        Span.set_attribute(ctx, MessagingAttributes.messaging_batch_message_count(), length(jobs))
-      else
-        record_error(ctx, ErrorAttributes.error_type_values().other)
-      end
-    end)
+  def record_insert_all(ctx, jobs) when is_list(jobs) do
+    Span.update_name(ctx, batch_name(Enum.map(jobs, & &1.worker)))
+    Span.set_attribute(ctx, MessagingAttributes.messaging_batch_message_count(), length(jobs))
   end
+
+  def record_insert_all(ctx, _not_jobs),
+    do: record_error(ctx, ErrorAttributes.error_type_values().other)
 
   def record_exception(ctx, kind, reason, stacktrace) do
-    guard(fn ->
-      case OpentelemetryOban.Errors.record_exception(ctx, kind, reason, stacktrace) do
-        %struct{} = exception when is_exception(exception) -> record_error(ctx, inspect(struct))
-        _not_an_exception -> record_error(ctx, ErrorAttributes.error_type_values().other)
-      end
-    end)
+    case OpentelemetryOban.Errors.record_exception(ctx, kind, reason, stacktrace) do
+      %struct{} = exception when is_exception(exception) -> record_error(ctx, inspect(struct))
+      _not_an_exception -> record_error(ctx, ErrorAttributes.error_type_values().other)
+    end
+  end
+
+  def guard(fun) do
+    {:ok, fun.()}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "OpentelemetryOban insert span failed: #{Exception.format_banner(kind, reason, __STACKTRACE__)}"
+      )
+
+      :error
   end
 
   defp record_inserted(ctx, job) do
@@ -91,13 +121,6 @@ defmodule OpentelemetryOban.SendSpan do
 
   defp record_rejected(ctx, %Changeset{}),
     do: record_error(ctx, ErrorAttributes.error_type_values().other)
-
-  def guard(fun) do
-    fun.()
-  rescue
-    exception ->
-      Logger.warning("OpentelemetryOban insert span failed: #{Exception.message(exception)}")
-  end
 
   defp batch_name(workers) do
     case Enum.uniq(workers) do

@@ -2,7 +2,6 @@ defmodule OpentelemetryOban.JobHandlerTest do
   use DataCase
 
   require OpenTelemetry.Tracer
-  require OpenTelemetry.Span
   require Record
 
   for {name, spec} <- Record.extract_all(from_lib: "opentelemetry/include/otel_span.hrl") do
@@ -87,6 +86,29 @@ defmodule OpentelemetryOban.JobHandlerTest do
       handler_ids = Enum.map(:telemetry.list_handlers([:oban, :job]), & &1.id)
       assert "#{OpentelemetryOban.JobHandler}.job_stop" in handler_ids
       assert "#{OpentelemetryOban.JobHandler}.job_exception" in handler_ids
+    end
+
+    test "a job whose id is not an integer records it as the message id, and the handler stays attached" do
+      job = %Oban.Job{
+        id: "job-1",
+        queue: "events",
+        worker: "TestJob",
+        priority: 0,
+        attempt: 1,
+        max_attempts: 1,
+        meta: %{}
+      }
+
+      :telemetry.execute([:oban, :job, :start], %{system_time: System.system_time()}, %{job: job})
+      :telemetry.execute([:oban, :job, :stop], %{duration: 1_000}, %{job: job})
+
+      assert_receive {:span, span(name: "process TestJob", attributes: attributes)}
+
+      assert %{"oban.job.job_id": "job-1", "messaging.message.id": "job-1"} =
+               :otel_attributes.map(attributes)
+
+      handler_ids = Enum.map(:telemetry.list_handlers([:oban, :job]), & &1.id)
+      assert "#{OpentelemetryOban.JobHandler}.job_start" in handler_ids
     end
 
     test "duration and queue time arrive in native units and are recorded in microseconds" do
