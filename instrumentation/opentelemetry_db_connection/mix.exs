@@ -45,7 +45,7 @@ defmodule OpentelemetryDBConnection.MixProject do
       {:ex_doc, "== 0.40.4", only: :dev, runtime: false},
       {:db_connection,
        github: "commoncurriculum/db_connection",
-       ref: "9475b8de60ca801ef307c4095e0e0c5288039db8",
+       ref: "b96d3c48b2dd09d0c2cc2289b0c3a995a76afdf2",
        override: true},
       {:ch,
        github: "commoncurriculum/ch",
