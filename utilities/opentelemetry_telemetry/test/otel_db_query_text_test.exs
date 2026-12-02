@@ -289,26 +289,29 @@ defmodule OtelDbQueryTextTest do
 
     small = in_list.(10_000)
     large = in_list.(160_000)
-    obfuscated(small)
+    small_work = reductions(fn -> obfuscated(small) end)
+    large_work = reductions(fn -> obfuscated(large) end)
 
-    {small_us, _} = :timer.tc(fn -> obfuscated(small) end)
-    {large_us, _} = :timer.tc(fn -> obfuscated(large) end)
-
-    assert large_us / small_us < 40, "#{small_us}us for 10k literals, #{large_us}us for 160k"
+    assert large_work / small_work < 2 * 16,
+           "#{small_work} reductions for 10k literals, #{large_work} for 160k"
   end
 
   test "ClickHouse time grows linearly with the number of dollar signs" do
     for word <- [&"$a#{&1}", &"$a#{&1}$"] do
       statement = fn n -> "SELECT " <> Enum.map_join(1..n, " ", word) end
 
-      time = fn sql ->
-        Enum.min(for _ <- 1..3, do: elem(:timer.tc(fn -> obfuscated(sql, :clickhouse) end), 0))
-      end
+      small_work = reductions(fn -> obfuscated(statement.(4_000), :clickhouse) end)
+      large_work = reductions(fn -> obfuscated(statement.(64_000), :clickhouse) end)
 
-      small_us = time.(statement.(4_000))
-      large_us = time.(statement.(64_000))
-
-      assert large_us / small_us < 64, "#{small_us}us for 4k, #{large_us}us for 64k"
+      assert large_work / small_work < 2 * 16,
+             "#{small_work} reductions for 4k, #{large_work} for 64k"
     end
+  end
+
+  defp reductions(fun) do
+    {:reductions, before} = Process.info(self(), :reductions)
+    fun.()
+    {:reductions, after_call} = Process.info(self(), :reductions)
+    after_call - before
   end
 end
