@@ -3,30 +3,12 @@
 -export([attributes/4, mode/1, sql/3, truncate/1, summary/2]).
 
 -define(MAX_BYTES, 2048).
-
-%% Patterns run on bytes, not characters, so a statement that is not valid UTF-8 still matches.
-%% Every repeat is possessive and every quoted form may end at the end of the statement, so a
-%% long or unterminated literal is matched in one linear pass instead of exposed.
--define(COMMENT, "--[^\\n]*+|/\\*(?:[^*]++|\\*(?!/))*+(?:\\*/|\\z)").
--define(DOLLAR_QUOTED,
-        "\\$(?<tag>[A-Za-z_][A-Za-z0-9_]*+|)\\$(?:[^$]++|\\$(?!\\k<tag>\\$))*+(?:\\$\\k<tag>\\$|\\z)").
--define(QUOTED_IDENTIFIER, "\"(?:[^\"]++|\"\")*+\"|`(?:[^`]++|``)*+`").
--define(IDENTIFIER, "[A-Za-z_][A-Za-z0-9_$]*+").
+-define(IS_SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r orelse
+                      C =:= $\f orelse C =:= $\v)).
+-define(IS_DIGIT(C), (C >= $0 andalso C =< $9)).
 
 -type dialect() :: postgresql | clickhouse.
-
-%% Postgres strings take backslash escapes only with an E prefix; ClickHouse strings always do.
-string_literal(postgresql) ->
-    "[Ee]'(?:[^'\\\\]++|''|\\\\[\\s\\S])*+(?:'|\\z)|'(?:[^']++|'')*+(?:'|\\z)";
-string_literal(clickhouse) ->
-    "'(?:[^'\\\\]++|''|\\\\[\\s\\S])*+(?:'|\\z)".
-
-%% Comments, quoted identifiers and parameters are matched so that a quote or digit inside them
-%% is never taken for a literal; only the `literal' group is replaced.
-sql_tokens(Dialect) ->
-    [?COMMENT, "|", ?QUOTED_IDENTIFIER, "|\\$\\d++|\\{[^{}']*+\\}|(?<literal>",
-     string_literal(Dialect), "|", ?DOLLAR_QUOTED,
-     "|0[xX][0-9A-Fa-f]++|(?:\\d++\\.?\\d*+|\\.\\d++)(?:[eE][+-]?\\d++)?)|", ?IDENTIFIER].
+-type kind() :: space | comment | word | quoted | param | punct | literal | unknown.
 
 -spec mode(#{query_sanitization := boolean(), opt_out_attrs := [atom()]}) ->
     disabled | plain | obfuscated.
@@ -43,7 +25,9 @@ mode(#{opt_out_attrs := OptOut, query_sanitization := Sanitize}) ->
 -spec attributes(iodata(), binary() | nil | undefined, disabled | plain | obfuscated, dialect()) ->
     {map(), map()}.
 attributes(Statement, Source, Mode, Dialect) ->
-    {Summary, Tables} = summary(Statement, Dialect),
+    Sql = iolist_to_binary(Statement),
+    Tokens = tokens(Sql, Dialect),
+    {Summary, Tables} = summarize(Tokens),
     Attributes = maybe_put('db.query.summary', Summary, #{}),
     {case Tables of
          [Table] -> Attributes#{'db.collection.name' => Table};
@@ -52,7 +36,8 @@ attributes(Statement, Source, Mode, Dialect) ->
      end,
      case Mode of
          disabled -> #{};
-         _ -> #{'db.query.text' => sql(Statement, Mode, Dialect)}
+         plain -> #{'db.query.text' => truncate(Sql)};
+         obfuscated -> #{'db.query.text' => obfuscate(Tokens)}
      end}.
 
 maybe_put(_Key, Value, Map) when Value =:= undefined; Value =:= nil -> Map;
@@ -62,37 +47,13 @@ maybe_put(Key, Value, Map) -> Map#{Key => Value}.
 sql(Statement, plain, _Dialect) ->
     truncate(iolist_to_binary(Statement));
 sql(Statement, obfuscated, Dialect) ->
-    Sql = iolist_to_binary(Statement),
-    truncate(iolist_to_binary(obfuscate(Sql, mp(sql_tokens, Dialect), 0, ?MAX_BYTES))).
+    obfuscate(tokens(iolist_to_binary(Statement), Dialect)).
 
 -spec truncate(binary()) -> binary().
 truncate(<<Text:?MAX_BYTES/binary, _/binary>>) ->
     valid_prefix(Text);
 truncate(Text) ->
     Text.
-
-%% Stops once Budget bytes are written, as truncate keeps no more. Where the regex gives up, the
-%% rest of the statement is replaced rather than written raw.
-obfuscate(_Sql, _MP, _Offset, Budget) when Budget =< 0 ->
-    [];
-obfuscate(Sql, MP, Offset, Budget) ->
-    case re:run(Sql, MP, [{offset, Offset}, report_errors, {capture, [0, literal], index}]) of
-        {match, [{Start, Length}, Literal]} ->
-            Before = take(Sql, Offset, Start - Offset, Budget),
-            Token = case Literal of
-                        {-1, 0} -> take(Sql, Start, Length, Budget - byte_size(Before));
-                        _ -> <<"?">>
-                    end,
-            [Before, Token | obfuscate(Sql, MP, Start + Length,
-                                       Budget - byte_size(Before) - byte_size(Token))];
-        nomatch ->
-            take(Sql, Offset, byte_size(Sql) - Offset, Budget);
-        {error, _} ->
-            <<"?">>
-    end.
-
-take(Sql, Offset, Length, Budget) ->
-    binary:part(Sql, Offset, min(Length, Budget)).
 
 %% Only a character cut at the end is dropped; text that was never valid UTF-8 is kept as it is.
 valid_prefix(Text) ->
@@ -101,50 +62,229 @@ valid_prefix(Text) ->
         _ -> Text
     end.
 
-mp(Kind, Dialect) ->
-    case persistent_term:get({?MODULE, Kind, Dialect}, undefined) of
-        undefined ->
-            Pattern = case Kind of
-                          sql_tokens -> sql_tokens(Dialect);
-                          summary_tokens -> summary_tokens(Dialect)
-                      end,
-            {ok, MP} = re:compile(Pattern),
-            persistent_term:put({?MODULE, Kind, Dialect}, MP),
-            MP;
-        MP ->
-            MP
+obfuscate(Tokens) ->
+    truncate(iolist_to_binary(emit(Tokens, ?MAX_BYTES))).
+
+emit([{Kind, Text} | Rest], Budget) when Budget > 0 ->
+    Out = case Kind of
+              literal -> <<"?">>;
+              unknown -> <<"?">>;
+              _ -> Text
+          end,
+    [Out | emit(Rest, Budget - byte_size(Out))];
+emit(_Tokens, _Budget) ->
+    [].
+
+%% Splits a statement as the database's own lexer does. Anything it does not recognise, or whose
+%% end it cannot be sure of, is one unknown token running to the end of the statement, since no
+%% text after it can be told apart from a literal.
+-spec tokens(binary(), dialect()) -> [{kind(), binary()}].
+tokens(Sql, Dialect) ->
+    tokens(Sql, 0, Dialect, none, []).
+
+tokens(Sql, Pos, Dialect, Previous, Acc) ->
+    case Sql of
+        <<_:Pos/binary>> ->
+            lists:reverse(Acc);
+        <<_:Pos/binary, Rest/binary>> ->
+            {Kind, Length} = case token(Rest, Dialect, Previous) of
+                                 unknown -> {unknown, byte_size(Rest)};
+                                 Recognised -> Recognised
+                             end,
+            Token = {Kind, binary:part(Sql, Pos, Length)},
+            tokens(Sql, Pos + Length, Dialect, Token, [Token | Acc])
     end.
+
+token(<<C, _/binary>> = Rest, _Dialect, _Previous) when ?IS_SPACE(C) ->
+    {space, span(Rest, 1, fun(B) -> ?IS_SPACE(B) end)};
+token(<<"--", _/binary>> = Rest, Dialect, _Previous) ->
+    line_comment(Rest, Dialect);
+token(<<"/*", _/binary>> = Rest, _Dialect, _Previous) ->
+    block_comment(Rest, 2, 1);
+token(<<"#", C, _/binary>> = Rest, clickhouse, _Previous) when C =:= $\s; C =:= $! ->
+    line_comment(Rest, clickhouse);
+token(<<"'", _/binary>> = Rest, postgresql, _Previous) ->
+    postgresql_string(Rest);
+token(<<E, "'", _/binary>> = Rest, postgresql, _Previous) when E =:= $E; E =:= $e ->
+    closed(literal, Rest, 2, $', true);
+token(<<"'", _/binary>> = Rest, clickhouse, _Previous) ->
+    closed(literal, Rest, 1, $', true);
+token(<<"\"", _/binary>> = Rest, postgresql, _Previous) ->
+    closed(quoted, Rest, 1, $", false);
+token(<<Q, _/binary>> = Rest, clickhouse, _Previous) when Q =:= $"; Q =:= $` ->
+    closed(quoted, Rest, 1, Q, true);
+token(<<"$", D, _/binary>> = Rest, postgresql, _Previous) when ?IS_DIGIT(D) ->
+    {param, span(Rest, 1, fun(B) -> ?IS_DIGIT(B) end)};
+token(<<"$", _/binary>> = Rest, postgresql, _Previous) ->
+    case span(Rest, 1, fun(B) -> B =/= $$ andalso is_word(B, postgresql) end) of
+        End when End < byte_size(Rest), binary_part(Rest, End, 1) =:= <<"$">> ->
+            heredoc(Rest, End + 1);
+        _ ->
+            unknown
+    end;
+token(<<"$", _/binary>> = Rest, clickhouse, _Previous) ->
+    case binary:match(Rest, <<"$">>, [{scope, {1, byte_size(Rest) - 1}}]) of
+        {End, 1} ->
+            case heredoc(Rest, End + 1) of
+                unknown -> clickhouse_dollar_word(Rest);
+                Heredoc -> Heredoc
+            end;
+        nomatch ->
+            clickhouse_dollar_word(Rest)
+    end;
+token(<<".", D, _/binary>> = Rest, _Dialect, Previous) when ?IS_DIGIT(D) ->
+    case Previous of
+        {Kind, _} when Kind =:= word; Kind =:= quoted -> {punct, 1};
+        {punct, Close} when Close =:= <<")">>; Close =:= <<"]">>; Close =:= <<"}">> -> {punct, 1};
+        _ -> {literal, number(Rest, 1)}
+    end;
+token(<<D, _/binary>> = Rest, _Dialect, _Previous) when ?IS_DIGIT(D) ->
+    {literal, number(Rest, 1)};
+token(<<C, _/binary>> = Rest, Dialect, _Previous) ->
+    case {is_word_start(C, Dialect), lists:member(C, punctuation(Dialect))} of
+        {true, _} -> {word, span(Rest, 1, fun(B) -> is_word(B, Dialect) end)};
+        {false, true} -> {punct, 1};
+        {false, false} -> unknown
+    end.
+
+punctuation(postgresql) -> ",()[].;:+-*/%^<>=~!@#&|`?";
+punctuation(clickhouse) -> ",()[]{}.;:+-*/%^<>=~!@&|?".
+
+is_word_start(C, _Dialect) when C >= $a, C =< $z; C >= $A, C =< $Z; C =:= $_ -> true;
+is_word_start(C, postgresql) -> C >= 16#80;
+is_word_start(_C, clickhouse) -> false.
+
+is_word(C, Dialect) -> is_word_start(C, Dialect) orelse ?IS_DIGIT(C) orelse C =:= $$.
+
+span(Bin, Pos, Pred) ->
+    case Bin of
+        <<_:Pos/binary, C, _/binary>> ->
+            case Pred(C) of
+                true -> span(Bin, Pos + 1, Pred);
+                false -> Pos
+            end;
+        _ ->
+            Pos
+    end.
+
+%% Takes every byte that may continue a number (a separator, a base prefix, an exponent's sign)
+%% and any the database would reject as junk after one.
+number(Bin, Pos) ->
+    case Bin of
+        <<_:(Pos - 1)/binary, E, S, _/binary>> when (E =:= $e orelse E =:= $E),
+                                                   (S =:= $+ orelse S =:= $-) ->
+            number(Bin, Pos + 1);
+        <<_:Pos/binary, C, _/binary>> when ?IS_DIGIT(C); C >= $a, C =< $z; C >= $A, C =< $Z;
+                                           C =:= $_; C =:= $.; C >= 16#80 ->
+            number(Bin, Pos + 1);
+        _ ->
+            Pos
+    end.
+
+line_comment(Rest, Dialect) ->
+    Ends = case Dialect of
+               postgresql -> [<<"\n">>, <<"\r">>];
+               clickhouse -> [<<"\n">>]
+           end,
+    case binary:match(Rest, Ends) of
+        {End, _} -> {comment, End};
+        nomatch -> {comment, byte_size(Rest)}
+    end.
+
+block_comment(Rest, Pos, Depth) ->
+    case binary:match(Rest, [<<"/*">>, <<"*/">>], [{scope, {Pos, byte_size(Rest) - Pos}}]) of
+        {At, 2} when binary_part(Rest, At, 2) =:= <<"/*">> ->
+            block_comment(Rest, At + 2, Depth + 1);
+        {At, 2} when Depth =:= 1 -> {comment, At + 2};
+        {At, 2} -> block_comment(Rest, At + 2, Depth - 1);
+        nomatch -> unknown
+    end.
+
+heredoc(Rest, TagLength) ->
+    Tag = binary:part(Rest, 0, TagLength),
+    case binary:match(Rest, Tag, [{scope, {TagLength, byte_size(Rest) - TagLength}}]) of
+        {At, _} -> {literal, At + TagLength};
+        nomatch -> unknown
+    end.
+
+clickhouse_dollar_word(<<"$", C, _/binary>> = Rest) ->
+    case is_word(C, clickhouse) of
+        true -> {word, span(Rest, 1, fun(B) -> is_word(B, clickhouse) end)};
+        false -> unknown
+    end;
+clickhouse_dollar_word(_Rest) ->
+    unknown.
+
+%% With standard_conforming_strings off, Postgres reads a backslash in a plain string as an escape.
+%% A string whose end depends on that setting is unknown, so neither reading exposes a literal.
+postgresql_string(Rest) ->
+    case closed(literal, Rest, 1, $', false) of
+        {literal, Length} = Literal ->
+            case binary:match(Rest, <<"\\">>, [{scope, {1, Length - 1}}]) =:= nomatch orelse
+                 closed(literal, Rest, 1, $', true) =:= Literal of
+                true -> Literal;
+                false -> unknown
+            end;
+        unknown ->
+            unknown
+    end.
+
+%% A doubled quote stays inside; with Escapes, so does any byte after a backslash.
+closed(Kind, Rest, Pos, Quote, Escapes) ->
+    <<_:Pos/binary, Inside/binary>> = Rest,
+    case close(Quote, Escapes, Inside, Pos) of
+        unknown -> unknown;
+        Length -> {Kind, Length}
+    end.
+
+close(Quote, Escapes, <<Quote, Quote, Rest/binary>>, Length) ->
+    close(Quote, Escapes, Rest, Length + 2);
+close(Quote, _Escapes, <<Quote, _/binary>>, Length) -> Length + 1;
+close(Quote, true, <<$\\, _, Rest/binary>>, Length) -> close(Quote, true, Rest, Length + 2);
+close(_Quote, true, <<$\\>>, _Length) -> unknown;
+close(Quote, Escapes, <<_, Rest/binary>>, Length) -> close(Quote, Escapes, Rest, Length + 1);
+close(_Quote, _Escapes, <<>>, _Length) -> unknown.
 
 %% db.query.summary, following the semantic conventions' "Generating a summary": every
 %% operation in the order it appears, each followed by the tables it names, cut to 255 bytes.
 %% Returns the summary, or undefined when the statement names no operation, and the tables.
 -spec summary(iodata(), dialect()) -> {binary() | undefined, [binary()]}.
 summary(Statement, Dialect) ->
-    Sql = iolist_to_binary(Statement),
-    Tokens =
-        case re:run(Sql, mp(summary_tokens, Dialect), [global, {capture, [token], binary}]) of
-            {match, Matches} -> [T || [T] <- Matches, T =/= <<>>];
-            nomatch -> []
-        end,
-    Parts = parts(Tokens, start, []),
+    summarize(tokens(iolist_to_binary(Statement), Dialect)).
+
+summarize(Tokens) ->
+    Parts = parts(names([T || {Kind, _} = T <- Tokens, Kind =/= space, Kind =/= comment]),
+                  start, []),
     Tables = lists:usort([P || {table, P} <- Parts]),
     case [P || {_, P} <- Parts] of
         [] -> {undefined, Tables};
         Words -> {truncate_summary(iolist_to_binary(lists:join(<<" ">>, Words))), Tables}
     end.
 
-summary_tokens(Dialect) ->
-    Name = ["(?:", ?QUOTED_IDENTIFIER, "|", ?IDENTIFIER, ")"],
-    [?COMMENT, "|", string_literal(Dialect), "|", ?DOLLAR_QUOTED,
-     "|(?<token>", Name, "(?:\\s*+\\.\\s*+", Name, ")*+|[(),;])"].
+%% Each name, dotted parts joined, as {Text, Unquoted}; and each of ( ) , ; as {Text, undefined}.
+names([{Kind, Name} | Rest]) when Kind =:= word; Kind =:= quoted ->
+    name(Rest, [Name]);
+names([{punct, P} | Rest]) when P =:= <<"(">>; P =:= <<")">>; P =:= <<",">>; P =:= <<";">> ->
+    [{P, undefined} | names(Rest)];
+names([_ | Rest]) ->
+    names(Rest);
+names([]) ->
+    [].
+
+name([{punct, <<".">>}, {Kind, Name} | Rest], Acc) when Kind =:= word; Kind =:= quoted ->
+    name(Rest, [Name | Acc]);
+name(Rest, Acc) ->
+    Names = lists:reverse(Acc),
+    [{iolist_to_binary(lists:join(<<".">>, Names)),
+      iolist_to_binary(lists:join(<<".">>, [unquote(N) || N <- Names]))} | names(Rest)].
 
 %% Expect is what the next token may be: {table, Mode} after FROM, JOIN, INTO, UPDATE, TABLE or
 %% COPY, where Mode is list when a comma may name another table (FROM) and single otherwise;
 %% {list, Depth} after a table of a FROM list, Depth being the parentheses opened since; or none.
 parts([], _Expect, Acc) ->
     lists:reverse(Acc);
-parts([Token | Rest], Expect, Acc) ->
-    Word = << <<(ascii_uppercase(C))>> || <<C>> <= Token >>,
+parts([{Text, Name} = Token | Rest], Expect, Acc) ->
+    Word = << <<(ascii_uppercase(C))>> || <<C>> <= Text >>,
     case {Expect, Word} of
         {_, <<";">>} ->
             parts(Rest, start, Acc);
@@ -155,12 +295,12 @@ parts([Token | Rest], Expect, Acc) ->
                              Word =:= <<"TABLE">> ->
             parts(Rest, Expect, Acc);
         {{table, Mode}, _} ->
-            case is_keyword(Word) orelse not is_identifier(Token) of
+            case is_keyword(Word) orelse Name =:= undefined of
                 true ->
                     parts([Token | Rest], none, Acc);
                 false ->
                     Next = case Mode of list -> {list, 0}; single -> none; rest -> rest end,
-                    parts(Rest, Next, [{table, unquote(Token)} | Acc])
+                    parts(Rest, Next, [{table, Name} | Acc])
             end;
         {{list, Depth}, <<"(">>} ->
             parts(Rest, {list, Depth + 1}, Acc);
@@ -252,19 +392,12 @@ is_keyword(Word) ->
             <<"DEFAULT">>, <<"SELECT">>
         ]).
 
-is_identifier(<<C, _/binary>>) when C =:= $"; C =:= $`; C =:= $_ -> true;
-is_identifier(<<C, _/binary>>) when C >= $a, C =< $z; C >= $A, C =< $Z -> true;
-is_identifier(_) -> false.
-
+unquote(<<"\"", _/binary>> = Name) ->
+    binary:replace(binary:part(Name, 1, byte_size(Name) - 2), <<"\"\"">>, <<"\"">>, [global]);
+unquote(<<"`", _/binary>> = Name) ->
+    binary:replace(binary:part(Name, 1, byte_size(Name) - 2), <<"``">>, <<"`">>, [global]);
 unquote(Name) ->
-    iolist_to_binary([unquote_part(P) || P <- re:split(Name, <<"\\s*(\\.)\\s*">>, [{return, binary}, trim])]).
-
-unquote_part(<<"\"", _/binary>> = Part) ->
-    binary:replace(binary:part(Part, 1, byte_size(Part) - 2), <<"\"\"">>, <<"\"">>, [global]);
-unquote_part(<<"`", _/binary>> = Part) ->
-    binary:replace(binary:part(Part, 1, byte_size(Part) - 2), <<"``">>, <<"`">>, [global]);
-unquote_part(Part) ->
-    Part.
+    Name.
 
 truncate_summary(<<Summary:255/binary, _/binary>>) -> valid_prefix(Summary);
 truncate_summary(Summary) -> Summary.
