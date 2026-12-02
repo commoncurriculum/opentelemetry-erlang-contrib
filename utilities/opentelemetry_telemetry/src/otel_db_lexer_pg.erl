@@ -1,75 +1,95 @@
 -module(otel_db_lexer_pg).
 
--export([tokens/1]).
+-export([tokens/2]).
 
 -import(otel_db_lexer, [span/3, quoted/5, line_comment/2, block_comment/1, uppercase/1]).
 
--define(IS_SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r orelse
-                      C =:= $\f orelse C =:= $\v)).
--define(IS_DIGIT(C), (C >= $0 andalso C =< $9)).
--define(IS_ALPHA(C), ((C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z))).
+-include("otel_db_lexer.hrl").
+
 -define(IS_PG_IDENT_START(C), (?IS_ALPHA(C) orelse C =:= $_ orelse C >= 16#80)).
 -define(IS_PG_IDENT_CONT(C), (?IS_PG_IDENT_START(C) orelse ?IS_DIGIT(C) orelse C =:= $$)).
 
 %% Between statements; where a clause may start with UPDATE, after `(`, DO or THEN; in a WITH
 %% before its statement (with the bracket depth); after an UPDATE's target, where SET starts its
-%% assignments; inside a SET of a configuration parameter (Leading when SET starts the
-%% statement); or anywhere else, where a word UPDATE is a name, as in ALTER FUNCTION update SET.
--type statement() :: start | clause | {with, non_neg_integer()} | other | update_target
-                   | {set, leading | trailing, modifiers | name | after_name | dot}.
+%% assignments; or anywhere else, where a word UPDATE is a name, as in ALTER FUNCTION update SET.
+-type clause() :: start | clause | {with, non_neg_integer()} | other | update_target.
 
-%% Splits a statement as scan.l does. A configuration parameter's value after SET name = or TO,
-%% or after SET name when SET starts the statement, is hidden: gram.y takes a bare name there as
-%% the value, as in SET app.key = hunter2.
--spec tokens(binary()) -> [otel_db_lexer:token()].
-tokens(Sql) ->
-    otel_db_lexer:tokens(Sql, fun(Rest, _Pos, _State) -> token(Rest) end,
+%% In a SET of a configuration parameter: before its name, where LOCAL or SESSION may come, in
+%% the name, after a part of it, or after a dot.
+-type set() :: modifiers | name | after_name | dot.
+
+-type statement() :: clause() | {set, set()}.
+
+%% Splits a statement as scan.l does. Everything after a configuration parameter's name is hidden,
+%% wherever its SET is: gram.y takes a bare name there as the value, as in SET app.key = hunter2,
+%% SET ROLE postgres or ALTER ROLE r SET ROLE postgres.
+-spec tokens(binary(), non_neg_integer()) -> [otel_db_lexer:token()].
+tokens(Sql, Limit) ->
+    otel_db_lexer:tokens(Sql, Limit, fun(Rest, _Pos, _State) -> token(Rest) end,
                          fun statement/2, start).
 
 -spec statement(otel_db_lexer:token(), statement()) -> otel_db_lexer:step_result(statement()).
-statement({punct, <<";">>}, _State) ->
+statement(Token, {set, Set}) ->
+    set(Token, Set);
+statement({word, Word} = Token, Clause) ->
+    case {uppercase(Word), Clause} of
+        {<<"SET">>, update_target} -> clause(Token, Clause);
+        {<<"SET">>, {with, _}} -> clause(Token, Clause);
+        {<<"SET">>, _} -> {set, modifiers};
+        _ -> clause(Token, Clause)
+    end;
+statement(Token, Clause) ->
+    clause(Token, Clause).
+
+-spec set(otel_db_lexer:token(), set()) -> otel_db_lexer:step_result(statement()).
+set({word, Word}, modifiers) ->
+    case uppercase(Word) of
+        Modifier when Modifier =:= <<"LOCAL">>; Modifier =:= <<"SESSION">> -> {set, modifiers};
+        _ -> {set, after_name}
+    end;
+set({Kind, _}, Set) when Kind =:= word orelse Kind =:= quoted, Set =/= after_name ->
+    {set, after_name};
+set({punct, <<".">>}, after_name) ->
+    {set, dot};
+set({punct, <<"=">>}, after_name) ->
+    hide;
+set({word, Word}, after_name) ->
+    case uppercase(Word) of
+        <<"TO">> -> hide;
+        _ -> hide_this
+    end;
+set(_Token, _Set) ->
+    hide_this.
+
+-spec clause(otel_db_lexer:token(), clause()) -> clause().
+clause({punct, <<";">>}, _Clause) ->
     start;
-statement({word, Word}, State) ->
-    case {State, uppercase(Word)} of
-        {start, <<"SET">>} -> {set, leading, modifiers};
-        {{set, leading, modifiers}, Modifier} when Modifier =:= <<"LOCAL">>;
-                                                    Modifier =:= <<"SESSION">> -> State;
-        {{set, Mode, Step}, _} when Step =/= after_name -> {set, Mode, after_name};
-        {{set, _, after_name}, <<"TO">>} -> hide;
-        {{set, leading, after_name}, _} -> hide_this;
+clause({word, Word}, Clause) ->
+    case {Clause, uppercase(Word)} of
         {start, <<"WITH">>} -> {with, 0};
         {{with, 0}, <<"UPDATE">>} -> update_target;
         {{with, 0}, Statement} when Statement =:= <<"SELECT">>; Statement =:= <<"INSERT">>;
                                     Statement =:= <<"DELETE">>; Statement =:= <<"MERGE">> -> other;
-        {{with, _}, _} -> State;
+        {{with, _}, _} -> Clause;
         {update_target, <<"SET">>} -> other;
         {update_target, _} -> update_target;
-        {Clause, <<"UPDATE">>} when Clause =:= start; Clause =:= clause -> update_target;
+        {Start, <<"UPDATE">>} when Start =:= start; Start =:= clause -> update_target;
         {_, Keyword} when Keyword =:= <<"DO">>; Keyword =:= <<"THEN">> -> clause;
-        {_, <<"SET">>} -> {set, trailing, name};
         _ -> other
     end;
-statement({quoted, _}, {set, Mode, Step}) when Step =/= after_name ->
-    {set, Mode, after_name};
-statement({quoted, _}, update_target) ->
+clause({quoted, _}, update_target) ->
     update_target;
-statement({punct, <<".">>}, {set, Mode, after_name}) ->
-    {set, Mode, dot};
-statement({punct, <<"=">>}, {set, _, after_name}) ->
-    hide;
-statement({punct, P}, update_target) when P =:= <<".">>; P =:= <<"*">> ->
+clause({punct, P}, update_target) when P =:= <<".">>; P =:= <<"*">> ->
     update_target;
-statement(_Token, {set, leading, _}) ->
-    hide_this;
-statement({punct, <<"(">>}, {with, Depth}) ->
+clause({punct, <<"(">>}, {with, Depth}) ->
     {with, Depth + 1};
-statement({punct, <<")">>}, {with, Depth}) when Depth > 0 ->
+clause({punct, <<")">>}, {with, Depth}) when Depth > 0 ->
     {with, Depth - 1};
-statement(_Token, {with, _} = State) ->
-    State;
-statement({punct, <<"(">>}, _State) ->
+clause(_Token, {with, _} = Clause) ->
+    Clause;
+clause({punct, <<"(">>}, _Clause) ->
     clause;
-statement(_Token, _State) ->
+clause(_Token, _Clause) ->
     other.
 
 token(<<C, _/binary>> = Rest) when ?IS_SPACE(C) ->

@@ -46,9 +46,9 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated("SELECT $q$ secret") == "SELECT ?"
   end
 
-  test "a literal of any length is replaced" do
-    statement = "SELECT '" <> String.duplicate("\\a", 2_000_000) <> "' AND x = 'hunter2'"
-    assert obfuscated(statement, :clickhouse) == "SELECT ? AND x = ?"
+  test "a literal of any length is replaced, and so is the text after it" do
+    statement = "SELECT '" <> String.duplicate("\\a", 2_000_000) <> "' AND x = hunter2"
+    assert obfuscated(statement, :clickhouse) == "SELECT ??"
 
     statement = "SELECT * FROM t WHERE doc = '" <> String.duplicate("secret ", 750_000) <> "'"
     assert obfuscated(statement) == "SELECT * FROM t WHERE doc = ?"
@@ -141,7 +141,7 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated(
              "INSERT INTO t (a, b) SELECT * FROM format(CSV, 'a String, b String', 'y,hunter2')",
              :clickhouse
-           ) == "INSERT INTO t (a, b) SELECT * FROM format(?, ?, ?)"
+           ) == "INSERT INTO t (a, b) SELECT * FROM format(CSV, ?, ?)"
   end
 
   test "a heredoc in a ClickHouse INSERT before its data hides the rest, wherever it closes" do
@@ -240,6 +240,23 @@ defmodule OtelDbQueryTextTest do
     end
   end
 
+  test "a SET after the start of a statement hides everything after the parameter's name" do
+    for {sql, text} <- [
+          {"ALTER DATABASE d SET ROLE hunter2", "ALTER DATABASE d SET ROLE ?"},
+          {"ALTER ROLE r IN DATABASE d SET ROLE hunter2",
+           "ALTER ROLE r IN DATABASE d SET ROLE ?"},
+          {"ALTER ROLE r SET SESSION AUTHORIZATION hunter2",
+           "ALTER ROLE r SET SESSION AUTHORIZATION ?"},
+          {"CREATE FUNCTION f() RETURNS int SET ROLE hunter2 AS 'SELECT 1' LANGUAGE sql",
+           "CREATE FUNCTION f() RETURNS int SET ROLE ?"},
+          {"ALTER FUNCTION f() SET app.key FROM CURRENT", "ALTER FUNCTION f() SET app.key ?"},
+          {"ALTER TABLE t ALTER COLUMN c SET DEFAULT hunter2",
+           "ALTER TABLE t ALTER COLUMN c SET DEFAULT ?"}
+        ] do
+      assert obfuscated(sql) == text
+    end
+  end
+
   test "a name update is not an UPDATE, so a configuration parameter SET after it is hidden" do
     for {sql, text} <- [
           {"ALTER FUNCTION update SET app.key = hunter2",
@@ -299,6 +316,46 @@ defmodule OtelDbQueryTextTest do
 
     assert obfuscated("SELECT count(id), a AS b FROM t AS z WHERE a IN (1, b)", :clickhouse) ==
              "SELECT count(id), a AS b FROM t AS z WHERE a IN (?, b)"
+  end
+
+  test "a ClickHouse call's arguments are hidden by its name, wherever it is" do
+    for {sql, text} <- [
+          {"SELECT * FROM numbers(1), postgresql('localhost:5432', db, t, u, hunter2)",
+           "SELECT * FROM numbers(?), postgresql(?, ?, ?, ?, ?)"},
+          {"SELECT * FROM numbers(1) AS n, s3('http://h/b/x', key, hunter2) AS s",
+           "SELECT * FROM numbers(?) AS n, s3(?, ?, ?) AS s"},
+          {"SELECT * FROM (SELECT 1), remote('h', db, t, u, hunter2)",
+           "SELECT * FROM (SELECT ?), remote(?, ?, ?, ?, ?)"},
+          {"CREATE TABLE x ENGINE = Memory AS SELECT * FROM numbers(1) AS a, s3('http://h/b/x', key, hunter2)",
+           "CREATE TABLE x ENGINE = Memory AS SELECT * FROM numbers(?) AS a, s3(?, ?, ?)"},
+          {"SELECT * FROM `mysql`('h', db, t, u, hunter2), \"S3\"('h', key, hunter2)",
+           "SELECT * FROM `mysql`(?, ?, ?, ?, ?), \"S3\"(?, ?, ?)"},
+          {"SELECT * FROM `my\\sql`('h', db, t, u, hunter2)",
+           "SELECT * FROM `my\\sql`(?, ?, ?, ?, ?)"},
+          {"SELECT encrypt('aes-256-ofb', plaintext, hunter2)", "SELECT encrypt(?, ?, ?)"},
+          {"SELECT * FROM s3('h', key, hunter2)(hunter3)", "SELECT * FROM s3(?, ?, ?)(?)"},
+          {"BACKUP TABLE t TO Disk('backups', 'b2') SETTINGS base_backup = S3('http://h/b/x', key, hunter2)",
+           "BACKUP TABLE t TO Disk(?, ?) SETTINGS base_backup = S3(?, ?, ?)"},
+          {"CREATE TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS disk = disk(type = s3, endpoint = 'http://h/b/', access_key_id = key, secret_access_key = hunter2)",
+           "CREATE TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS disk = disk(? = ?, ? = ?, ? = ?, ? = ?)"},
+          {"ATTACH TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS disk = disk(type = s3, secret_access_key = hunter2)",
+           "ATTACH TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS disk = disk(? = ?, ? = ?)"},
+          {"ALTER TABLE x MODIFY SETTING disk = disk(type = s3, secret_access_key = hunter2)",
+           "ALTER TABLE x MODIFY SETTING disk = disk(? = ?, ? = ?)"}
+        ] do
+      assert obfuscated(sql, :clickhouse) == text
+    end
+  end
+
+  test "the arguments of a ClickHouse call that takes no secret keep their names" do
+    for sql <- [
+          "SELECT CAST(x AS Tuple(a String, b UInt8)) FROM t",
+          "SELECT * FROM t WHERE (a, b) IN tuple(c, d)",
+          "SELECT trim(BOTH ' ' FROM s) FROM t",
+          "SELECT * FROM numbers(n) AS s3, merge(db, regexp)"
+        ] do
+      assert obfuscated(sql, :clickhouse) == String.replace(sql, "' '", "?")
+    end
   end
 
   test "text the lexer does not recognise hides the rest of the statement" do
@@ -451,18 +508,29 @@ defmodule OtelDbQueryTextTest do
     assert outputs(statement) == ["SELECT * FROM t WHERE name = ?", "SELECT t", nil]
   end
 
-  test "obfuscation time grows linearly with the number of literals" do
-    in_list = fn n ->
-      "SELECT * FROM t WHERE id IN (" <> Enum.map_join(1..n, ",", &"#{&1}") <> ")"
+  test "the work for a statement of any length is bounded" do
+    for database <- [:postgresql, :clickhouse] do
+      statement = fn n ->
+        "SELECT * FROM t WHERE id IN (" <> Enum.map_join(1..n, ", ", &"u#{&1}") <> ")"
+      end
+
+      small = statement.(3_000)
+      large = statement.(300_000)
+      assert byte_size(large) > 2_000_000
+      small_work = reductions(fn -> outputs(small, database) end)
+      large_work = reductions(fn -> outputs(large, database) end)
+
+      assert large_work / small_work < 1.5,
+             "#{small_work} reductions for #{byte_size(small)} bytes, #{large_work} for #{byte_size(large)}"
+
+      for statement <- [small, large] do
+        assert [text, "SELECT t", nil] = outputs(statement, database)
+        assert text == binary_part(statement, 0, 2048)
+      end
+
+      assert summary("SELECT " <> Enum.map_join(1..3_000, ", ", &"c#{&1}") <> " FROM t", database) ==
+               "SELECT"
     end
-
-    small = in_list.(10_000)
-    large = in_list.(160_000)
-    small_work = reductions(fn -> obfuscated(small) end)
-    large_work = reductions(fn -> obfuscated(large) end)
-
-    assert large_work / small_work < 2 * 16,
-           "#{small_work} reductions for 10k literals, #{large_work} for 160k"
   end
 
   test "ClickHouse time grows linearly with the number of dollar signs" do

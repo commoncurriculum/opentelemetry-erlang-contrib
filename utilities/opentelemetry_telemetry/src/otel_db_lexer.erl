@@ -1,11 +1,10 @@
 -module(otel_db_lexer).
 
--export([tokens/4, span/3, quoted/5, line_comment/2, block_comment/1, is_digit/1,
+-export([tokens/5, span/3, quoted/5, line_comment/2, block_comment/1, is_digit/1,
          is_hex_digit/1, uppercase/1]).
 -export_type([kind/0, token/0, token_result/0, step_result/1]).
 
--define(IS_SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r orelse
-                      C =:= $\f orelse C =:= $\v)).
+-include("otel_db_lexer.hrl").
 
 -type kind() :: space | comment | word | quoted | param | punct | literal | unknown.
 -type token() :: {kind(), binary()}.
@@ -18,35 +17,39 @@
 %% Splits Sql as a database's lexer does. Lex reads the token at the start of the text it is given.
 %% Step follows the statement from one significant token to the next. Whatever Lex rejects or Step
 %% hides is one unknown token running to the end of Sql, since no text after it can be told apart
-%% from a literal.
--spec tokens(binary(),
+%% from a literal. So is the text from the first token that starts at Limit or later, which bounds
+%% the work for a statement of any length.
+-spec tokens(binary(), non_neg_integer(),
              fun((binary(), non_neg_integer(), State) -> token_result()),
              fun((token(), State) -> step_result(State)), State) -> [token()].
-tokens(Sql, Lex, Step, State) ->
-    tokens(Sql, 0, Lex, Step, State, []).
+tokens(Sql, Limit, Lex, Step, State) ->
+    tokens(Sql, 0, min(Limit, byte_size(Sql)), Lex, Step, State, []).
 
-tokens(Sql, Pos, _Lex, _Step, _State, Acc) when Pos >= byte_size(Sql) ->
-    lists:reverse(Acc);
-tokens(Sql, Pos, _Lex, _Step, hide, Acc) ->
+tokens(Sql, Pos, Limit, _Lex, _Step, _State, Acc) when Pos >= Limit ->
+    finish(Sql, Pos, Acc);
+tokens(Sql, Pos, _Limit, _Lex, _Step, hide, Acc) ->
     case span(Sql, Pos, fun(C) -> ?IS_SPACE(C) end) of
         Pos -> finish(Sql, Pos, Acc);
         Spaces -> finish(Sql, Spaces, [{space, binary:part(Sql, Pos, Spaces - Pos)} | Acc])
     end;
-tokens(Sql, Pos, Lex, Step, State, Acc) ->
+tokens(Sql, Pos, Limit, Lex, Step, State, Acc) ->
     <<_:Pos/binary, Rest/binary>> = Sql,
     case Lex(Rest, Pos, State) of
         unknown ->
             finish(Sql, Pos, Acc);
         {Kind, Length} when Kind =:= space; Kind =:= comment ->
-            tokens(Sql, Pos + Length, Lex, Step, State,
+            tokens(Sql, Pos + Length, Limit, Lex, Step, State,
                    [{Kind, binary:part(Rest, 0, Length)} | Acc]);
         {Kind, Length} ->
             Text = binary:part(Rest, 0, Length),
             Token = {Kind, Text},
             case Step(Token, State) of
-                hide_this -> finish(Sql, Pos, Acc);
-                {value, Next} -> tokens(Sql, Pos + Length, Lex, Step, Next, [{literal, Text} | Acc]);
-                Next -> tokens(Sql, Pos + Length, Lex, Step, Next, [Token | Acc])
+                hide_this ->
+                    finish(Sql, Pos, Acc);
+                {value, Next} ->
+                    tokens(Sql, Pos + Length, Limit, Lex, Step, Next, [{literal, Text} | Acc]);
+                Next ->
+                    tokens(Sql, Pos + Length, Limit, Lex, Step, Next, [Token | Acc])
             end
     end.
 
@@ -110,7 +113,7 @@ uppercase(Text) ->
     << <<(if C >= $a, C =< $z -> C - 32; true -> C end)>> || <<C>> <= Text >>.
 
 -spec is_digit(byte()) -> boolean().
-is_digit(C) -> C >= $0 andalso C =< $9.
+is_digit(C) -> ?IS_DIGIT(C).
 
 -spec is_hex_digit(byte()) -> boolean().
 is_hex_digit(C) -> is_digit(C) orelse (C >= $a andalso C =< $f) orelse (C >= $A andalso C =< $F).

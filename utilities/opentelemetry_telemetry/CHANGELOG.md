@@ -27,12 +27,19 @@
   in a client encoding such as SJIS may be half of a character, hides the rest of the statement.
   A ClickHouse INSERT stops being read where its data starts, so `values(…)` and `format(…)` in
   an `INSERT … SELECT` stay SQL, and a heredoc before the data hides the rest, since the server
-  looks for its closing tag only within `max_query_size`. A Postgres `SET` hides the parameter
-  value, which may be a bare name such as `SET app.key = hunter2`, also after a name `update`
+  looks for its closing tag only within `max_query_size`. A Postgres `SET` of a configuration
+  parameter hides everything after the parameter's name, which may be followed by a bare name
+  such as `SET app.key = hunter2` or `ALTER ROLE r SET ROLE hunter2`, also after a name `update`
   (`ALTER FUNCTION update SET …`): only an UPDATE that starts a statement or clause has
-  assignments. Every argument of a ClickHouse table function, table engine or dictionary source
-  is a `?`, since the server reads a name there as a string, so a password may be written as
-  one: `postgresql('host:5432', db, t, user, hunter2)`, `SOURCE(CLICKHOUSE(… PASSWORD hunter2))`.
+  assignments. Every argument of a ClickHouse call whose arguments the server's
+  `FunctionSecretArgumentsFinder` may hide is a `?`, wherever the call is, since the server reads
+  a name there as a string, so a password may be written as one:
+  `FROM t, postgresql('host:5432', db, t, user, hunter2)`, `SOURCE(CLICKHOUSE(… PASSWORD hunter2))`,
+  `SETTINGS base_backup = S3(…)`, `SETTINGS disk = disk(…, secret_access_key = hunter2)`. Other
+  calls, such as `CAST(x AS Tuple(…))`, keep their names.
+* Only a statement's first 16 KiB are read for `db.query.text` and `db.query.summary`: the text
+  from the first token that starts after them is one `?`, so the work in the caller's process is
+  bounded for a statement of any length.
 * `db.query.summary` keeps operations and targets as written, quotes included, and is cut at
   whole parts. `FOR UPDATE`, `ON CONFLICT DO UPDATE` and a `MERGE`'s actions are no longer
   operations, an operation inside a statement counts only where a query starts, `FROM` inside

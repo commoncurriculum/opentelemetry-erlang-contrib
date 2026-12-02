@@ -1,13 +1,11 @@
 -module(otel_db_lexer_ch).
 
--export([tokens/1]).
+-export([tokens/2]).
 
 -import(otel_db_lexer, [span/3, quoted/5, line_comment/2, block_comment/1, uppercase/1]).
 
--define(IS_SPACE(C), (C =:= $\s orelse C =:= $\t orelse C =:= $\n orelse C =:= $\r orelse
-                      C =:= $\f orelse C =:= $\v)).
--define(IS_DIGIT(C), (C >= $0 andalso C =< $9)).
--define(IS_ALPHA(C), ((C >= $a andalso C =< $z) orelse (C >= $A andalso C =< $Z))).
+-include("otel_db_lexer.hrl").
+
 -define(IS_CH_WORD(C), (?IS_ALPHA(C) orelse ?IS_DIGIT(C) orelse C =:= $_)).
 
 %% Lexer.cpp reads a `.` and the digits after it differently depending on the token before it:
@@ -23,20 +21,20 @@
                 | {header, non_neg_integer()} | from | {format, header | select, non_neg_integer()}
                 | {select, non_neg_integer()}.
 
-%% Where a table function, table engine or dictionary source may be called: after a keyword that
-%% may come before one, after the name of one, after SOURCE, or in its arguments (with the bracket
-%% depth). The server reads a name among those arguments as a string, so that a password may be
-%% written as one, as in postgresql('host:5432', db, t, user, hunter2): every argument is a value.
--type call() :: none | table | name | source | {args, pos_integer()}.
+%% After the name of a call whose arguments ClickHouse hides, or after those arguments, where a
+%% parameter list may follow; or in them (with the bracket depth). The server reads a name among
+%% them as a string, so that a password may be written as one, as in
+%% postgresql('host:5432', db, t, user, hunter2): every argument is a value.
+-type call() :: none | secret | {args, pos_integer()}.
 
 -type state() :: {previous(), insert(), call()}.
 
 %% Splits a statement as Lexer.cpp does, up to where an INSERT's data starts, which
 %% ParserInsertQuery hands to the format's reader instead.
--spec tokens(binary()) -> [otel_db_lexer:token()].
-tokens(Sql) ->
+-spec tokens(binary(), non_neg_integer()) -> [otel_db_lexer:token()].
+tokens(Sql, Limit) ->
     Heredocs = heredocs(Sql),
-    otel_db_lexer:tokens(Sql,
+    otel_db_lexer:tokens(Sql, Limit,
                          fun(Rest, Pos, {Previous, _Insert, _Call}) ->
                                  token(Rest, Pos, Previous, Heredocs)
                          end,
@@ -69,27 +67,50 @@ step(Token, {Previous, Insert, Call}) ->
     end.
 
 call({punct, <<"(">>}, {args, Depth}) -> {args, Depth + 1};
-call({punct, <<")">>}, {args, 1}) -> none;
+call({punct, <<")">>}, {args, 1}) -> secret;
 call({punct, <<")">>}, {args, Depth}) -> {args, Depth - 1};
 call(_Token, {args, _} = Args) -> Args;
-call({word, Word}, table) ->
-    case uppercase(Word) of
-        <<"TABLE">> -> table;
-        _ -> name
-    end;
-call({quoted, _}, table) -> name;
-call({punct, <<"=">>}, table) -> table;
-call({punct, <<"(">>}, Call) when Call =:= name; Call =:= source -> {args, 1};
-call({word, Word}, _Call) ->
-    case uppercase(Word) of
-        Keyword when Keyword =:= <<"FROM">>; Keyword =:= <<"JOIN">>; Keyword =:= <<"IN">>;
-                     Keyword =:= <<"FUNCTION">>; Keyword =:= <<"AS">>; Keyword =:= <<"TO">>;
-                     Keyword =:= <<"DESCRIBE">>; Keyword =:= <<"DESC">>;
-                     Keyword =:= <<"ENGINE">> -> table;
-        <<"SOURCE">> -> source;
-        _ -> none
+call({punct, <<"(">>}, secret) -> {args, 1};
+call({word, Word}, _Call) -> secret_call(Word);
+call({quoted, <<16#E2, 16#80, 16#9C, Name/binary>>}, _Call) ->
+    secret_call(binary:part(Name, 0, byte_size(Name) - 3));
+call({quoted, <<_, Name/binary>>}, _Call) ->
+    case binary:match(Name, <<"\\">>) of
+        nomatch -> secret_call(binary:part(Name, 0, byte_size(Name) - 1));
+        _ -> secret
     end;
 call(_Token, _Call) -> none.
+
+%% Whatever the case, the names of the table functions, table, database and backup engines and
+%% functions whose arguments FunctionSecretArgumentsFinder may hide, a dictionary's SOURCE and a
+%% setting's disk().
+secret_call(Name) ->
+    case maps:is_key(uppercase(Name), #{
+        <<"AES_DECRYPT_MYSQL">> => [], <<"AES_ENCRYPT_MYSQL">> => [], <<"ARROWFLIGHT">> => [],
+        <<"AZUREBLOBSTORAGE">> => [], <<"AZUREBLOBSTORAGECLUSTER">> => [], <<"AZUREQUEUE">> => [],
+        <<"BACKUP">> => [], <<"BIGQUERY">> => [], <<"COSN">> => [], <<"DATALAKECATALOG">> => [],
+        <<"DECRYPT">> => [], <<"DELTALAKE">> => [], <<"DELTALAKEAZURE">> => [],
+        <<"DELTALAKEAZURECLUSTER">> => [], <<"DELTALAKECLUSTER">> => [], <<"DELTALAKES3">> => [],
+        <<"DELTALAKES3CLUSTER">> => [], <<"DISK">> => [], <<"ELASTICSEARCH">> => [],
+        <<"ENCRYPT">> => [], <<"EXTERNALDISTRIBUTED">> => [], <<"FILE">> => [], <<"GCS">> => [],
+        <<"HMAC">> => [], <<"HUDI">> => [], <<"HUDICLUSTER">> => [], <<"ICEBERG">> => [],
+        <<"ICEBERGAZURE">> => [], <<"ICEBERGAZURECLUSTER">> => [], <<"ICEBERGCLUSTER">> => [],
+        <<"ICEBERGS3">> => [], <<"ICEBERGS3CLUSTER">> => [], <<"IPCRYPTDECRYPT">> => [],
+        <<"IPCRYPTENCRYPT">> => [], <<"IPCRYPTPREFIXDECRYPT">> => [],
+        <<"IPCRYPTPREFIXENCRYPT">> => [], <<"JDBC">> => [], <<"KAFKA">> => [],
+        <<"MATERIALIZEDPOSTGRESQL">> => [], <<"MEMORY">> => [], <<"MONGODB">> => [],
+        <<"MYSQL">> => [], <<"NATS">> => [], <<"NULL">> => [], <<"ODBC">> => [], <<"OSS">> => [],
+        <<"PAIMON">> => [], <<"PAIMONAZURE">> => [], <<"PAIMONAZURECLUSTER">> => [],
+        <<"PAIMONCLUSTER">> => [], <<"PAIMONS3">> => [], <<"PAIMONS3CLUSTER">> => [],
+        <<"POSTGRESQL">> => [], <<"RABBITMQ">> => [], <<"REDIS">> => [], <<"REMOTE">> => [],
+        <<"REMOTESECURE">> => [], <<"S3">> => [], <<"S3CLUSTER">> => [], <<"S3QUEUE">> => [],
+        <<"SIPHASH128KEYED">> => [], <<"SIPHASH128REFERENCEKEYED">> => [],
+        <<"SIPHASH64KEYED">> => [], <<"SOURCE">> => [], <<"TRYDECRYPT">> => [], <<"URL">> => [],
+        <<"URLCLUSTER">> => [], <<"YTSAURUS">> => []
+    }) of
+        true -> secret;
+        false -> none
+    end.
 
 insert({punct, <<";">>}, _Insert) ->
     none;
