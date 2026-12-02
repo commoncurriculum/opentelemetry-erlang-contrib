@@ -99,6 +99,69 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
     end
   end
 
+  test "every argument of a table function or engine whose arguments ClickHouse hides is hidden" do
+    {:ok, pool} =
+      Ch.start_link(
+        hostname: Application.fetch_env!(:opentelemetry_ch, :hostname),
+        port: Application.fetch_env!(:opentelemetry_ch, :port),
+        pool_size: 8
+      )
+
+    calls =
+      for {table, form} <- [
+            {"table_functions", &"SELECT * FROM numbers(1), #{&1}(#{&2})"},
+            {"table_engines", &"CREATE TABLE x (a Int) ENGINE = #{&1}(#{&2})"},
+            {"database_engines", &"CREATE DATABASE x ENGINE = #{&1}(#{&2})"}
+          ],
+          [name] <- Ch.query!(pool, "SELECT name FROM system.#{table}").rows,
+          do: {name, form}
+
+    secret =
+      calls
+      |> Task.async_stream(
+        fn {name, form} ->
+          {name, form, Enum.any?(argument_shapes(), &hidden_by_server?(pool, form.(name, &1)))}
+        end,
+        max_concurrency: 8,
+        timeout: :infinity
+      )
+      |> Enum.flat_map(fn
+        {:ok, {name, form, true}} -> [{name, form}]
+        {:ok, {_name, _form, false}} -> []
+      end)
+
+    assert ["MySQL", "S3", "postgresql", "s3", "url"] --
+             Enum.map(secret, &elem(&1, 0)) == []
+
+    names = Enum.map_join(1..8, ", ", &"hunt#{&1}r2")
+
+    for {name, form} <- secret do
+      statement = form.(name, names)
+
+      {_, %{"db.query.text": text}} =
+        :otel_db_query_text.attributes(statement, nil, :obfuscated, :clickhouse)
+
+      refute text =~ "hunt", "#{inspect(statement)} became #{inspect(text)}"
+    end
+  end
+
+  defp argument_shapes do
+    named =
+      "a = 'v', password = 'p', secret_access_key = 's', account_key = 'k', " <>
+        "kafka_sasl_password = 'x'"
+
+    [named, "nc, " <> named | for(arity <- 1..8, do: Enum.map_join(1..arity, ", ", &"'v#{&1}'"))]
+  end
+
+  defp hidden_by_server?(conn, statement) do
+    Enum.any?(["EXPLAIN AST ", "EXPLAIN SYNTAX "], fn explain ->
+      case Ch.query(conn, explain <> statement) do
+        {:ok, %{rows: rows}} -> Enum.any?(rows, fn [line] -> line =~ "[HIDDEN]" end)
+        {:error, _} -> false
+      end
+    end)
+  end
+
   defp statement(database) do
     markers = for i <- 1..2, do: "hunt" <> <<?a + i>> <> "r2"
     [first, second] = markers
@@ -144,6 +207,15 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
   defp credentials(password) do
     [
       "SELECT * FROM postgresql('localhost:5432', db, t, u, #{password})",
+      "SELECT * FROM numbers(1), postgresql('localhost:5432', db, t, u, #{password})",
+      "SELECT * FROM numbers(1) AS n, s3('http://localhost/x', key, #{password}) AS s",
+      "SELECT * FROM (SELECT 1) AS a, remote('localhost', db, t, u, #{password})",
+      "SELECT * FROM `postgresql`('localhost:5432', db, t, u, #{password})",
+      "CREATE TABLE x ENGINE = Memory AS SELECT * FROM numbers(1) AS a, s3('http://localhost/x', key, #{password})",
+      "BACKUP TABLE t TO Disk('backups', 'b') SETTINGS base_backup = S3('http://localhost/x', key, #{password})",
+      "CREATE TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS #{disk(password)}",
+      "ATTACH TABLE x (a Int) ENGINE = MergeTree ORDER BY a SETTINGS #{disk(password)}",
+      "ALTER TABLE x MODIFY SETTING #{disk(password)}",
       "SELECT * FROM t JOIN mysql('localhost:3306', db, t, u, #{password}) USING a",
       "SELECT 1 WHERE 1 IN mysql('localhost:3306', db, t, u, #{password})",
       "SELECT * FROM s3('http://localhost/x', key, #{password})",
@@ -170,6 +242,10 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
         "HTTP(URL 'http://localhost' FORMAT TSV CREDENTIALS(USER u PASSWORD #{password}))"
       )
     ]
+  end
+
+  defp disk(password) do
+    "disk = disk(type = s3, endpoint = 'http://localhost/b/', access_key_id = key, secret_access_key = #{password})"
   end
 
   defp dictionary(source) do

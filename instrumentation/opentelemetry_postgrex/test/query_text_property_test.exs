@@ -130,7 +130,7 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
       end)
 
     statement =
-      case :rand.uniform(5) do
+      case :rand.uniform(6) do
         1 ->
           "SELECT " <> Enum.join(pieces, pick([", ", " || ", "\n, "]))
 
@@ -147,6 +147,10 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
         5 ->
           pick(["SET ROLE ", "SET SESSION AUTHORIZATION ", "SET LOCAL ROLE "]) <>
             hd(markers) <> noise()
+
+        6 ->
+          "ALTER FUNCTION #{schema}.update " <>
+            pick(["SET ROLE ", "SET SESSION AUTHORIZATION "]) <> hd(markers) <> noise()
       end
 
     {statement, markers}
