@@ -55,7 +55,7 @@ defmodule OpentelemetryPostgrex.MixProject do
       {:opentelemetry_process_propagator, "~> 0.3"},
       {:opentelemetry_telemetry,
        github: "commoncurriculum/opentelemetry-erlang-contrib",
-       ref: "147092dc1826ac8540964a88dae5b86880ededc9",
+       ref: "bfc91a25e442ecd515b9a44573e78c453b803d78",
        sparse: "utilities/opentelemetry_telemetry"},
       {:opentelemetry_semantic_conventions, "~> 1.27"},
       {:telemetry, "~> 0.4 or ~> 1.0"}

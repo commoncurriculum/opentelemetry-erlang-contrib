@@ -8,8 +8,6 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
     Record.defrecord(name, spec)
   end
 
-  @database "opentelemetry_ch_test"
-  @table "query_text_property"
   @runs 800
   @fragments [
     "'",
@@ -58,21 +56,20 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
     hostname = Application.fetch_env!(:opentelemetry_ch, :hostname)
     port = Application.fetch_env!(:opentelemetry_ch, :port)
 
-    {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
-    Ch.query!(admin, "CREATE DATABASE IF NOT EXISTS #{@database}")
+    database =
+      "otel_query_text_property_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
 
-    Ch.query!(
-      admin,
-      "CREATE OR REPLACE TABLE #{@database}.#{@table} (a String, b String) ENGINE Memory"
-    )
+    {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
+    Ch.query!(admin, "CREATE DATABASE #{database}")
+    Ch.query!(admin, "CREATE TABLE #{database}.t (a String, b String) ENGINE Memory")
 
     on_exit(fn ->
       {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
-      Ch.query!(admin, "DROP TABLE IF EXISTS #{@database}.#{@table}")
+      Ch.query!(admin, "DROP DATABASE #{database}")
     end)
 
-    {:ok, conn} = Ch.start_link(hostname: hostname, port: port, database: @database)
-    {:ok, conn: conn}
+    {:ok, conn} = Ch.start_link(hostname: hostname, port: port, database: database)
+    {:ok, conn: conn, database: database}
   end
 
   setup do
@@ -83,40 +80,46 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
   end
 
   test "no literal or insert data of a statement ClickHouse accepts reaches db.query.text, db.query.summary or db.collection.name",
-       %{conn: conn} do
+       %{conn: conn, database: database} do
     :rand.seed(:exsss, ExUnit.configuration()[:seed])
 
     for _ <- 1..@runs do
-      {statement, markers} = statement()
+      {statement, markers, oracle} = statement(database)
 
       with {:ok, result} <- run(conn, statement),
            outputs = probe(conn, statement),
            [_ | _] = leaked <-
              Enum.filter(markers, fn marker ->
                Enum.any?(outputs, &String.contains?(&1, marker)) and
-                 run(conn, String.replace(statement, marker, "qqqqqqq")) != {:ok, result}
+                 (oracle == :secret or
+                    run(conn, String.replace(statement, marker, "qqqqqqq")) != {:ok, result})
              end) do
         flunk("#{inspect(leaked)} leaked from #{inspect(statement)}: #{inspect(outputs)}")
       end
     end
   end
 
-  defp statement do
+  defp statement(database) do
     markers = for i <- 1..2, do: "hunt" <> <<?a + i>> <> "r2"
     [first, second] = markers
 
-    statement =
-      case :rand.uniform(2) do
-        1 ->
-          "SELECT " <>
-            Enum.join([pick(pieces(first)), noise(), pick(pieces(second))], pick([", ", " || "]))
+    case :rand.uniform(3) do
+      1 ->
+        {"SELECT " <>
+           Enum.join([pick(pieces(first)), noise(), pick(pieces(second))], pick([", ", " || "])),
+         markers, :data}
 
-        2 ->
-          Enum.join([pick(heads()), noise(), pick(["", " SETTINGS max_threads = 1 "]), noise()]) <>
-            pick(bodies(first, second))
-      end
+      2 ->
+        {Enum.join([
+           pick(heads(database)),
+           noise(),
+           pick(["", " SETTINGS max_threads = 1 "]),
+           noise()
+         ]) <> pick(bodies(first, second)), markers, :data}
 
-    {statement, markers}
+      3 ->
+        {"EXPLAIN AST " <> pick(credentials(first)) <> noise(), [first], :secret}
+    end
   end
 
   defp pieces(marker) do
@@ -138,15 +141,50 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
     ]
   end
 
-  defp heads do
+  defp credentials(password) do
     [
-      "INSERT INTO #{@table}",
-      "insert into #{@table}",
-      "INSERT INTO TABLE #{@table}",
-      "INSERT INTO `#{@table}`",
-      "INSERT INTO #{@table} (a, b)",
-      "INSERT INTO #{@table}(a,b)",
-      "INSERT INTO #{@database}.#{@table}"
+      "SELECT * FROM postgresql('localhost:5432', db, t, u, #{password})",
+      "SELECT * FROM t JOIN mysql('localhost:3306', db, t, u, #{password}) USING a",
+      "SELECT 1 WHERE 1 IN mysql('localhost:3306', db, t, u, #{password})",
+      "SELECT * FROM s3('http://localhost/x', key, #{password})",
+      "SELECT * FROM mongodb('localhost:27017', db, c, u, #{password}, 'a String')",
+      "DESCRIBE TABLE postgresql('localhost:5432', db, t, u, #{password})",
+      "INSERT INTO FUNCTION mysql('localhost:3306', db, t, u, #{password}) VALUES (1)",
+      "CREATE TABLE x AS mysql('localhost:3306', db, t, u, #{password})",
+      "CREATE TABLE x (a String) ENGINE = PostgreSQL('localhost:5432', db, t, u, #{password})",
+      "CREATE TABLE x (a String) ENGINE MySQL('localhost:3306', db, t, u, #{password})",
+      "CREATE DATABASE x ENGINE = PostgreSQL('localhost:5432', db, u, #{password})",
+      "BACKUP TABLE t TO S3('http://localhost/x', key, #{password})",
+      dictionary(
+        "CLICKHOUSE(HOST 'localhost' PORT 9000 USER u PASSWORD #{password} DB d TABLE t)"
+      ),
+      dictionary("MYSQL(HOST 'localhost' PORT 3306 USER u PASSWORD #{password} DB d TABLE t)"),
+      dictionary(
+        "POSTGRESQL(HOST 'localhost' PORT 5432 USER u PASSWORD #{password} DB d TABLE t)"
+      ),
+      dictionary(
+        "MONGODB(HOST 'localhost' PORT 27017 USER u PASSWORD #{password} DB d COLLECTION c)"
+      ),
+      dictionary("REDIS(HOST 'localhost' PORT 6379 PASSWORD #{password} STORAGE_TYPE 'simple')"),
+      dictionary(
+        "HTTP(URL 'http://localhost' FORMAT TSV CREDENTIALS(USER u PASSWORD #{password}))"
+      )
+    ]
+  end
+
+  defp dictionary(source) do
+    "CREATE DICTIONARY d (id UInt64) PRIMARY KEY id SOURCE(#{source}) LAYOUT(FLAT()) LIFETIME(0)"
+  end
+
+  defp heads(database) do
+    [
+      "INSERT INTO t",
+      "insert into t",
+      "INSERT INTO TABLE t",
+      "INSERT INTO `t`",
+      "INSERT INTO t (a, b)",
+      "INSERT INTO t(a,b)",
+      "INSERT INTO #{database}.t"
     ]
   end
 
@@ -176,11 +214,11 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
   defp pick(list), do: Enum.at(list, :rand.uniform(length(list)) - 1)
 
   defp run(conn, statement) do
-    Ch.query!(conn, "TRUNCATE TABLE #{@table}")
+    Ch.query!(conn, "TRUNCATE TABLE t")
 
     case Ch.query(conn, statement, [], settings: [async_insert: 0]) do
       {:ok, %{rows: rows}} ->
-        %{rows: table} = Ch.query!(conn, "SELECT a, b FROM #{@table} ORDER BY a, b")
+        %{rows: table} = Ch.query!(conn, "SELECT a, b FROM t ORDER BY a, b")
         {:ok, {rows, table}}
 
       {:error, _} ->
@@ -189,7 +227,7 @@ defmodule OpentelemetryCh.QueryTextPropertyTest do
   end
 
   defp probe(conn, statement) do
-    Ch.query!(conn, "TRUNCATE TABLE #{@table}")
+    Ch.query!(conn, "TRUNCATE TABLE t")
 
     Tracer.with_span "probe" do
       Ch.query(conn, statement, [], settings: [async_insert: 0])

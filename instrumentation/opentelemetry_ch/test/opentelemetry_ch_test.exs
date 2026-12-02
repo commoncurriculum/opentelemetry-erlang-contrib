@@ -13,15 +13,20 @@ defmodule OpentelemetryChTest do
     Record.defrecord(name, spec)
   end
 
-  @database "opentelemetry_ch_test"
+  @database "opentelemetry_ch_test_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
 
   setup_all do
     hostname = Application.fetch_env!(:opentelemetry_ch, :hostname)
     port = Application.fetch_env!(:opentelemetry_ch, :port)
 
     {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
-    Ch.query!(admin, "CREATE DATABASE IF NOT EXISTS #{@database}")
-    Ch.query!(admin, "CREATE OR REPLACE TABLE #{@database}.events (name String) ENGINE Memory")
+    Ch.query!(admin, "CREATE DATABASE #{@database}")
+    Ch.query!(admin, "CREATE TABLE #{@database}.events (name String) ENGINE Memory")
+
+    on_exit(fn ->
+      {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
+      Ch.query!(admin, "DROP DATABASE #{@database}")
+    end)
 
     {:ok, conn} = Ch.start_link(hostname: hostname, port: port, database: @database)
     {:ok, conn: conn, hostname: hostname}

@@ -64,15 +64,29 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
       Postgrex.start_link(options ++ [parameters: [standard_conforming_strings: "off"]])
 
     Postgrex.query!(escapes, "SET escape_string_warning = off", [])
-    Postgrex.query!(standard, "DROP TABLE IF EXISTS otel_query_text_property", [])
-    Postgrex.query!(standard, "CREATE TABLE otel_query_text_property (v text)", [])
+
+    run_id = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    schema = "otel_query_text_property_#{run_id}"
+    roles = for letter <- ?a..?d, do: "hunt#{<<letter>>}r#{run_id}"
+
+    Postgrex.query!(standard, "CREATE SCHEMA #{schema}", [])
+    Postgrex.query!(standard, "CREATE TABLE #{schema}.t (v text)", [])
+
+    Postgrex.query!(
+      standard,
+      "CREATE FUNCTION #{schema}.update() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+      []
+    )
+
+    for role <- roles, do: Postgrex.query!(standard, "CREATE ROLE #{role}", [])
 
     on_exit(fn ->
       {:ok, conn} = Postgrex.start_link(options)
-      Postgrex.query!(conn, "DROP TABLE IF EXISTS otel_query_text_property", [])
+      Postgrex.query!(conn, "DROP SCHEMA #{schema} CASCADE", [])
+      for role <- roles, do: Postgrex.query!(conn, "DROP ROLE #{role}", [])
     end)
 
-    {:ok, conns: [standard, escapes]}
+    {:ok, conns: [standard, escapes], schema: schema, roles: roles}
   end
 
   setup do
@@ -83,33 +97,40 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
   end
 
   test "no literal of a statement Postgres accepts reaches db.query.text, db.query.summary or db.collection.name",
-       %{conns: conns} do
+       %{conns: conns, schema: schema, roles: roles} do
     :rand.seed(:exsss, ExUnit.configuration()[:seed])
 
     for _ <- 1..@runs, conn <- conns do
-      {statement, markers} = statement()
+      {statement, markers} = statement(schema, roles)
 
-      with {:ok, result} <- run(conn, statement),
+      with {:ok, result} <- run(conn, schema, statement),
            outputs = probe(conn, statement),
            [_ | _] = leaked <-
              Enum.filter(markers, fn marker ->
                Enum.any?(outputs, &String.contains?(&1, marker)) and
-                 run(conn, String.replace(statement, marker, "qqqqqqq")) != {:ok, result}
+                 run(
+                   conn,
+                   schema,
+                   String.replace(statement, marker, String.duplicate("q", byte_size(marker)))
+                 ) != {:ok, result}
              end) do
         flunk("#{inspect(leaked)} leaked from #{inspect(statement)}: #{inspect(outputs)}")
       end
     end
+
+    for conn <- conns, do: reset(conn)
   end
 
-  defp statement do
+  defp statement(schema, roles) do
     {pieces, markers} =
-      Enum.map_reduce(1..:rand.uniform(4), [], fn _, markers ->
-        marker = "hunt" <> <<?a + length(markers)>> <> "r2"
+      roles
+      |> Enum.take(:rand.uniform(length(roles)))
+      |> Enum.map_reduce([], fn marker, markers ->
         {pick(pieces(marker)) <> noise(), [marker | markers]}
       end)
 
     statement =
-      case :rand.uniform(3) do
+      case :rand.uniform(5) do
         1 ->
           "SELECT " <> Enum.join(pieces, pick([", ", " || ", "\n, "]))
 
@@ -117,7 +138,15 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
           "SET app.query_text_property #{pick(["= ", "TO "])}" <> hd(pieces)
 
         3 ->
-          "INSERT INTO otel_query_text_property (v) VALUES (" <> Enum.join(pieces, " || ") <> ")"
+          "INSERT INTO #{schema}.t (v) VALUES (" <> Enum.join(pieces, " || ") <> ")"
+
+        4 ->
+          "ALTER FUNCTION #{schema}.update SET app.query_text_property #{pick(["= ", "TO "])}" <>
+            hd(pieces)
+
+        5 ->
+          pick(["SET ROLE ", "SET SESSION AUTHORIZATION ", "SET LOCAL ROLE "]) <>
+            hd(markers) <> noise()
       end
 
     {statement, markers}
@@ -155,24 +184,40 @@ defmodule OpentelemetryPostgrex.QueryTextPropertyTest do
 
   defp pick(list), do: Enum.at(list, :rand.uniform(length(list)) - 1)
 
-  defp run(conn, statement) do
-    Postgrex.query!(conn, "DELETE FROM otel_query_text_property", [])
-    Postgrex.query!(conn, "RESET app.query_text_property", [])
+  defp run(conn, schema, statement) do
+    reset(conn)
+    Postgrex.query!(conn, "DELETE FROM #{schema}.t", [])
+    Postgrex.query!(conn, "ALTER FUNCTION #{schema}.update RESET ALL", [])
 
     case query(conn, statement) do
       {:ok, %{rows: rows}} ->
-        %{rows: state} =
+        %{rows: session} =
           Postgrex.query!(
             conn,
-            "SELECT array_agg(v ORDER BY v), current_setting('app.query_text_property', true) FROM otel_query_text_property",
+            "SELECT current_user::text, session_user::text, current_setting('app.query_text_property', true)",
             []
           )
 
-        {:ok, {rows, state}}
+        reset(conn)
+
+        %{rows: state} =
+          Postgrex.query!(
+            conn,
+            "SELECT array_agg(v ORDER BY v), (SELECT proconfig FROM pg_proc WHERE oid = '#{schema}.update'::regproc) FROM #{schema}.t",
+            []
+          )
+
+        {:ok, {rows, session, state}}
 
       {:error, _} ->
         :error
     end
+  end
+
+  defp reset(conn) do
+    Postgrex.query!(conn, "RESET SESSION AUTHORIZATION", [])
+    Postgrex.query!(conn, "RESET ROLE", [])
+    Postgrex.query!(conn, "RESET app.query_text_property", [])
   end
 
   defp query(conn, statement) do

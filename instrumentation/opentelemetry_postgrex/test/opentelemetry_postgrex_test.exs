@@ -14,22 +14,30 @@ defmodule OpentelemetryPostgrexTest do
   end
 
   @database "postgres"
+  @schema "otel_test_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
 
   setup_all do
     hostname = Application.fetch_env!(:opentelemetry_postgrex, :hostname)
     port = Application.fetch_env!(:opentelemetry_postgrex, :port)
 
-    {:ok, conn} =
-      Postgrex.start_link(
-        hostname: hostname,
-        port: port,
-        username: "postgres",
-        password: "postgres",
-        database: @database
-      )
+    options = [
+      hostname: hostname,
+      port: port,
+      username: "postgres",
+      password: "postgres",
+      database: @database,
+      parameters: [search_path: @schema]
+    ]
 
-    Postgrex.query!(conn, "DROP TABLE IF EXISTS otel_events", [])
+    {:ok, conn} = Postgrex.start_link(options)
+    Postgrex.query!(conn, "CREATE SCHEMA #{@schema}", [])
     Postgrex.query!(conn, "CREATE TABLE otel_events (name text)", [])
+
+    on_exit(fn ->
+      {:ok, conn} = Postgrex.start_link(options)
+      Postgrex.query!(conn, "DROP SCHEMA #{@schema} CASCADE", [])
+    end)
+
     {:ok, conn: conn, hostname: hostname}
   end
 
