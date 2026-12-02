@@ -34,6 +34,8 @@ does not) and are skipped on one that doesn't. `max_heap_size_bytes` sets the VM
 processes spawned after the application starts; set `+hmax` (the same size, in words),
 `+hmaxk false` and `+hmaxib true` in `vm.args` to cover every process. The VM reports that limit as an error log line on each
 garbage collection over it; a primary logger filter adds the span and leaves the line in the log.
+A `max_heap_size_bytes` the VM rejects as a maximum heap size (below its minimum heap size, or too
+large) is ignored with a warning; the other options still apply.
 
 ```erlang
 {opentelemetry_beam, [{large_heap_bytes, 800000000}, {long_gc_ms, 200}, {long_schedule_ms, 200},
@@ -60,8 +62,11 @@ opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
 ...
 ```
 
-Each collection turns microstate accounting back on if something turned it off or reset it
-(`msacc:start/1` does both), and the `beam.cpu.*.time` counters only count up.
+Setting up the opt-in turns microstate accounting on if it is off, and stopping the application
+turns it off again only if the opt-in turned it on. Collection never turns it on: while something
+else has it off (`msacc:stop/0`, or `msacc:start/1` once its time is up), the `beam.cpu.*.time`
+counters stop advancing. They never go backwards, also across a reset (`msacc:start/1` resets the
+VM's counters) or a restart of the process that keeps them.
 
 `beam.cpu.time`, the CPU time of every thread in the runtime system (`erlang:statistics(runtime)`), is opt-in too:
 

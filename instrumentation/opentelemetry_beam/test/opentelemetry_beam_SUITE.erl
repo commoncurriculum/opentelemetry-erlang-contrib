@@ -27,12 +27,16 @@ all() ->
         max_heap_size_on_named_node,
         context_switches,
         msacc_opt_in_reports_cpu_time,
-        msacc_counters_keep_counting_after_msacc_is_turned_off,
+        msacc_setup_turns_accounting_on_and_stopping_the_app_turns_it_off,
+        msacc_stopping_the_app_leaves_accounting_it_did_not_turn_on,
+        msacc_collection_never_turns_accounting_back_on,
+        msacc_counters_never_go_backwards_across_a_reset_or_a_restart,
         depends_on_runtime_tools,
         metrics_survive_the_scheduler_server_being_down,
         metrics_survive_the_msacc_server_being_down,
         msacc_skips_thread_types_it_has_no_instrument_for,
-        monitor_keeps_up_with_many_subjects,
+        monitor_work_per_subject_does_not_grow_with_the_subjects_reported,
+        max_heap_size_check_accepts_exactly_what_the_vm_accepts,
         a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning
     ].
 
@@ -222,10 +226,10 @@ max_heap_size_on_named_node(_Config) ->
     end.
 
 assert_max_heap_size_span() ->
-    case opentelemetry_beam_system_monitor:supports_shared_binaries() of
-        false ->
+    case opentelemetry_beam_system_monitor:check_max_heap_size(10000000 div erlang:system_info(wordsize)) of
+        unsupported ->
             {skip, include_shared_binaries_unsupported};
-        true ->
+        ok ->
             Before = erlang:system_info(max_heap_size),
             ok = logger:add_handler(max_heap_size_test, ?MODULE, #{config => #{pid => self()}}),
             start_system_monitor(max_heap_size_bytes, 10000000),
@@ -333,23 +337,83 @@ msacc_opt_in_reports_cpu_time(_Config) ->
         erlang:system_flag(microstate_accounting, false)
     end.
 
-msacc_counters_keep_counting_after_msacc_is_turned_off(_Config) ->
+msacc_setup_turns_accounting_on_and_stopping_the_app_turns_it_off(_Config) ->
+    restart_opentelemetry_beam(),
+    false = erlang:system_flag(microstate_accounting, false),
+    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+    ?assert(accounting_on()),
+    ok = application:stop(opentelemetry_beam),
+    try
+        ?assertNot(accounting_on())
+    after
+        erlang:system_flag(microstate_accounting, false),
+        {ok, _} = application:ensure_all_started(opentelemetry_beam)
+    end.
+
+msacc_stopping_the_app_leaves_accounting_it_did_not_turn_on(_Config) ->
+    restart_opentelemetry_beam(),
+    false = msacc:start(),
+    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+    ok = application:stop(opentelemetry_beam),
+    try
+        ?assert(accounting_on())
+    after
+        erlang:system_flag(microstate_accounting, false),
+        {ok, _} = application:ensure_all_started(opentelemetry_beam)
+    end.
+
+msacc_collection_never_turns_accounting_back_on(_Config) ->
+    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+    try
+        timer:sleep(100),
+        Before = scheduler_time(),
+        true = msacc:stop(),
+        Stopped = scheduler_time(),
+        timer:sleep(100),
+        Later = scheduler_time(),
+        ?assertNot(accounting_on()),
+        assert_no_decrease(Before, Stopped),
+        ?assertEqual(Stopped, Later)
+    after
+        erlang:system_flag(microstate_accounting, false)
+    end.
+
+msacc_counters_never_go_backwards_across_a_reset_or_a_restart(_Config) ->
     ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
     try
         timer:sleep(300),
         Before = scheduler_time(),
         true = msacc:start(50),
         AfterReset = scheduler_time(),
-        timer:sleep(300),
-        Later = scheduler_time(),
-        maps:foreach(fun(Attributes, Value) ->
-                             ?assert(maps:get(Attributes, AfterReset) >= Value,
-                                     {Attributes, Value, maps:get(Attributes, AfterReset)})
-                     end, Before),
-        ?assert(lists:sum(maps:values(Later)) > lists:sum(maps:values(AfterReset)),
-                {AfterReset, Later})
+        Old = whereis(opentelemetry_beam_msacc),
+        exit(Old, kill),
+        wait_for_restart(opentelemetry_beam_msacc, Old),
+        AfterRestart = scheduler_time(),
+        assert_no_decrease(Before, AfterReset),
+        assert_no_decrease(AfterReset, AfterRestart)
     after
         erlang:system_flag(microstate_accounting, false)
+    end.
+
+restart_opentelemetry_beam() ->
+    ok = application:stop(opentelemetry_beam),
+    {ok, _} = application:ensure_all_started(opentelemetry_beam).
+
+accounting_on() ->
+    Before = lists:sort(erlang:statistics(microstate_accounting)),
+    timer:sleep(20),
+    Before =/= lists:sort(erlang:statistics(microstate_accounting)).
+
+assert_no_decrease(Earlier, Later) ->
+    maps:foreach(fun(Attributes, Value) ->
+                         ?assert(maps:get(Attributes, Later) >= Value,
+                                 {Attributes, Value, maps:get(Attributes, Later)})
+                 end, Earlier).
+
+wait_for_restart(Name, Old) ->
+    case whereis(Name) of
+        Pid when is_pid(Pid), Pid =/= Old -> ok;
+        _ -> timer:sleep(10), wait_for_restart(Name, Old)
     end.
 
 scheduler_time() ->
@@ -391,29 +455,65 @@ metrics_survive_the_scheduler_server_being_down(_Config) ->
         {ok, _} = supervisor:restart_child(opentelemetry_beam_sup, opentelemetry_beam_scheduler)
     end.
 
-monitor_keeps_up_with_many_subjects(_Config) ->
+monitor_work_per_subject_does_not_grow_with_the_subjects_reported(_Config) ->
     start_system_monitor(long_gc_ms, 1000),
     Monitor = whereis(opentelemetry_beam_system_monitor),
-    Pids = [spawn(fun() -> ok end) || _ <- lists:seq(1, 20000)],
-    timer:sleep(200),
-    T0 = erlang:monotonic_time(millisecond),
-    [Monitor ! {monitor, P, long_gc, [{timeout, 2000}]} || P <- Pids],
-    _ = sys:get_state(Monitor, 300000),
-    Elapsed = erlang:monotonic_time(millisecond) - T0,
+    Few = monitor_reductions(Monitor, 2000),
+    Many = monitor_reductions(Monitor, 8000),
     stop_system_monitor(long_gc_ms),
-    ct:pal("20000 distinct subjects drained in ~b ms", [Elapsed]),
-    ?assert(Elapsed < 2000, Elapsed).
+    flush_spans(),
+    ct:pal("monitor reductions: ~b for 2000 live subjects, ~b for 8000", [Few, Many]),
+    ?assert(Many / Few < 6, {Few, Many}).
+
+monitor_reductions(Monitor, Count) ->
+    Pids = [spawn(fun() -> receive stop -> ok end end) || _ <- lists:seq(1, Count)],
+    {reductions, Before} = erlang:process_info(Monitor, reductions),
+    [Monitor ! {monitor, Pid, long_gc, [{timeout, 2000}]} || Pid <- Pids],
+    _ = sys:get_state(Monitor, 300000),
+    {reductions, After} = erlang:process_info(Monitor, reductions),
+    [Pid ! stop || Pid <- Pids],
+    After - Before.
+
+flush_spans() ->
+    receive
+        {span, _} -> flush_spans()
+    after 0 -> ok
+    end.
+
+max_heap_size_check_accepts_exactly_what_the_vm_accepts(_Config) ->
+    {MinWords, MaxWords} = vm_max_heap_size_range(),
+    ?assertEqual(rejected, opentelemetry_beam_system_monitor:check_max_heap_size(MinWords - 1)),
+    ?assertEqual(ok, opentelemetry_beam_system_monitor:check_max_heap_size(MinWords)),
+    ?assertEqual(ok, opentelemetry_beam_system_monitor:check_max_heap_size(MaxWords)),
+    ?assertEqual(rejected, opentelemetry_beam_system_monitor:check_max_heap_size(MaxWords + 1)).
 
 a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning(_Config) ->
-    {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
+    {MinWords, MaxWords} = vm_max_heap_size_range(),
     WordSize = erlang:system_info(wordsize),
-    MaxWords = (1 bsl (WordSize * 8 - 5)) - 1,
     lists:foreach(
       fun(Bytes) ->
               assert_max_heap_size_ignored(Bytes, []),
               assert_max_heap_size_ignored(Bytes, [{long_gc_ms, 1000}])
       end,
       [(MinWords - 1) * WordSize, (MaxWords + 1) * WordSize]).
+
+vm_max_heap_size_range() ->
+    {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
+    Before = erlang:system_info(max_heap_size),
+    try
+        {MinWords, largest_system_max_heap_size(MinWords, 1 bsl 64)}
+    after
+        erlang:system_flag(max_heap_size, Before)
+    end.
+
+largest_system_max_heap_size(Accepted, Rejected) when Rejected - Accepted =:= 1 ->
+    Accepted;
+largest_system_max_heap_size(Accepted, Rejected) ->
+    Size = (Accepted + Rejected) div 2,
+    case catch erlang:system_flag(max_heap_size, #{size => Size, kill => false}) of
+        {'EXIT', {badarg, _}} -> largest_system_max_heap_size(Accepted, Size);
+        _ -> largest_system_max_heap_size(Size, Rejected)
+    end.
 
 assert_max_heap_size_ignored(Bytes, OtherOptions) ->
     Before = erlang:system_info(max_heap_size),
@@ -424,7 +524,7 @@ assert_max_heap_size_ignored(Bytes, OtherOptions) ->
     try
         {ok, _} = application:ensure_all_started(opentelemetry_beam),
         Warning = receive_log("max_heap_size_bytes " ++ integer_to_list(Bytes)),
-        ?assertNotEqual(nomatch, string:find(Warning, "the VM takes"), Warning),
+        ?assertNotEqual(nomatch, string:find(Warning, "the VM rejects it"), Warning),
         ?assertEqual(Before, erlang:system_info(max_heap_size)),
         case OtherOptions of
             [] ->

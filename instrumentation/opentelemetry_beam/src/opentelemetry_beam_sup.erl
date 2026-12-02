@@ -8,6 +8,7 @@ start_link() ->
     supervisor:start_link({local, ?MODULE}, ?MODULE, []).
 
 init([]) ->
+    ok = opentelemetry_beam_msacc:new_table(),
     {ok, {#{strategy => one_for_one},
           [#{id => opentelemetry_beam_scheduler,
              start => {opentelemetry_beam_scheduler, start_link, []}},

@@ -4,7 +4,7 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/1, options/0, supports_shared_binaries/0, max_heap_size_filter/2]).
+-export([start_link/1, options/0, check_max_heap_size/1, max_heap_size_filter/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(REPEAT_AFTER_MS, 60000).
@@ -39,36 +39,47 @@ option(Key) ->
             []
     end.
 
-%% The VM rejects a maximum heap size below its minimum heap size or too large for a small integer.
 max_heap_size_option(Bytes) ->
-    WordSize = erlang:system_info(wordsize),
-    Words = Bytes div WordSize,
-    {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
-    MaxWords = (1 bsl (WordSize * 8 - 5)) - 1,
-    case Words >= MinWords andalso Words =< MaxWords of
-        true ->
-            [{max_heap_size, Words} || supports_shared_binaries()];
-        false ->
-            ?LOG_WARNING("opentelemetry_beam ignores max_heap_size_bytes ~b: the VM takes ~b to ~b bytes",
-                         [Bytes, MinWords * WordSize, MaxWords * WordSize]),
+    Words = Bytes div erlang:system_info(wordsize),
+    case check_max_heap_size(Words) of
+        ok ->
+            [{max_heap_size, Words}];
+        unsupported ->
+            [];
+        rejected ->
+            ?LOG_WARNING("opentelemetry_beam ignores max_heap_size_bytes ~b: the VM rejects it "
+                         "as a maximum heap size", [Bytes]),
             []
     end.
 
-%% Older VMs silently drop include_shared_binaries instead of rejecting it.
-supports_shared_binaries() ->
+%% Older VMs silently drop include_shared_binaries instead of rejecting it. A process's
+%% max_heap_size takes exactly the sizes the system default takes.
+check_max_heap_size(Words) ->
     Self = self(),
     {Pid, Ref} = spawn_monitor(
                    fun() ->
                            _ = erlang:process_flag(max_heap_size, #{size => 0, include_shared_binaries => true}),
                            {max_heap_size, Flag} = erlang:process_info(self(), max_heap_size),
-                           Self ! {self(), maps:get(include_shared_binaries, Flag, false)}
+                           Result = case maps:get(include_shared_binaries, Flag, false) of
+                                        false ->
+                                            unsupported;
+                                        true ->
+                                            try erlang:process_flag(max_heap_size,
+                                                                    #{size => Words, kill => false, error_logger => false,
+                                                                      include_shared_binaries => true}) of
+                                                _ -> ok
+                                            catch
+                                                error:badarg -> rejected
+                                            end
+                                    end,
+                           Self ! {self(), Result}
                    end),
     receive
-        {Pid, Supported} ->
+        {Pid, Result} ->
             erlang:demonitor(Ref, [flush]),
-            Supported;
+            Result;
         {'DOWN', Ref, process, Pid, _} ->
-            false
+            unsupported
     end.
 
 %% The VM allows one system monitor per node, and it is cleared when this process exits.

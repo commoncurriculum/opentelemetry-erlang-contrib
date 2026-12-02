@@ -299,7 +299,7 @@ setup(Meter, Opts) ->
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
     case msacc:available() of
         true ->
-            ok = opentelemetry_beam_msacc:start(),
+            ok = opentelemetry_beam_msacc:enable(),
             Instruments =
                 [otel_meter:create_observable_counter(
                    Meter, 'beam.cpu.async.time',
