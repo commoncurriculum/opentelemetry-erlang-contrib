@@ -25,6 +25,20 @@
   rather than `Lexer.cpp`, is one `?` and is left out of the summary; `INSERT INTO FUNCTION f(…)`
   names `f`. A Postgres escape string with a backslash right after a byte of 0x80 or above, which
   in a client encoding such as SJIS may be half of a character, hides the rest of the statement.
+  A ClickHouse INSERT stops being read where its data starts, so `values(…)` and `format(…)` in
+  an `INSERT … SELECT` stay SQL, and a heredoc before the data hides the rest, since the server
+  looks for its closing tag only within `max_query_size`. A Postgres `SET` hides the parameter
+  value, which may be a bare name such as `SET app.key = hunter2`.
+* `db.query.summary` keeps operations and targets as written, quotes included, and is cut at
+  whole parts. `FOR UPDATE`, `ON CONFLICT DO UPDATE` and a `MERGE`'s actions are no longer
+  operations, an operation inside a statement counts only where a query starts, `FROM` inside
+  `extract(…)`, `trim(…)` or `IS DISTINCT FROM` and ClickHouse `ARRAY JOIN` name no table, and
+  `TRUNCATE a, b`, `DROP TABLE a, b`, `CREATE INDEX … ON t`, `DELETE … USING` and `CALL p` name
+  their targets.
+* `db.collection.name` is the caller's source only, never read from the statement, which may
+  name several tables. The lexer is `otel_db_lexer` with `otel_db_lexer_pg` and
+  `otel_db_lexer_ch`, and the summary is `otel_db_summary`; `otel_db_query_text:sql/3` and
+  `summary/2` are gone.
 
 * `otel_db_client` parents a query on the nearest of `$callers` with a context, not only the first.
   A process that only relays work, such as the server Cachex 4.1 runs a fetch fallback under, no

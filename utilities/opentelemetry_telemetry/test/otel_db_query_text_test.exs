@@ -1,8 +1,19 @@
 defmodule OtelDbQueryTextTest do
   use ExUnit.Case, async: true
 
-  defp obfuscated(sql, dialect \\ :postgresql),
-    do: :otel_db_query_text.sql(sql, :obfuscated, dialect)
+  defp outputs(sql, database \\ :postgresql, source \\ nil) do
+    {attributes, text} = :otel_db_query_text.attributes(sql, source, :obfuscated, database)
+
+    [
+      text[:"db.query.text"],
+      attributes[:"db.query.summary"],
+      attributes[:"db.collection.name"]
+    ]
+  end
+
+  defp obfuscated(sql, database \\ :postgresql), do: hd(outputs(sql, database))
+
+  defp summary(sql, database \\ :postgresql), do: Enum.at(outputs(sql, database), 1)
 
   test "the mode follows opt_out_attrs, then query_sanitization" do
     assert :otel_db_query_text.mode(%{opt_out_attrs: [], query_sanitization: true}) == :obfuscated
@@ -58,7 +69,7 @@ defmodule OtelDbQueryTextTest do
   end
 
   test "no comment, quoted identifier or number the database reads differently exposes a literal" do
-    for {dialect, sql, text} <- [
+    for {database, sql, text} <- [
           {:postgresql, "SELECT /* /* */ ' */ 1 FROM t WHERE pw = 'FROM hunter2'",
            "SELECT /* /* */ ' */ ? FROM t WHERE pw = ?"},
           {:clickhouse, "SELECT /* /* */ ' */ 1 FROM t WHERE pw = 'FROM hunter2'",
@@ -77,22 +88,12 @@ defmodule OtelDbQueryTextTest do
           {:postgresql, "SELECT 0b1011, 0o777, 0x_FF, 1e-5, .5", "SELECT ?, ?, ?, ?, ?"},
           {:clickhouse, "SELECT 1_000_000, 0b1011", "SELECT ?, ?"}
         ] do
-      assert obfuscated(sql, dialect) == text
+      assert obfuscated(sql, database) == text
     end
   end
 
-  defp outputs(sql, dialect) do
-    {attributes, text} = :otel_db_query_text.attributes(sql, nil, :obfuscated, dialect)
-
-    [
-      text[:"db.query.text"],
-      attributes[:"db.query.summary"],
-      attributes[:"db.collection.name"]
-    ]
-  end
-
   test "no ClickHouse comment, heredoc tag or number the lexer reads differently exposes a literal" do
-    for {dialect, sql, secret, text} <- [
+    for {database, sql, secret, text} <- [
           {:clickhouse, "SELECT 1 // '\n, 'FROM hunter2'", "hunter2", "SELECT ? // '\n, ?"},
           {:clickhouse, "SELECT 1 // it's a comment\n, 'secret'", "secret",
            "SELECT ? // it's a comment\n, ?"},
@@ -103,45 +104,64 @@ defmodule OtelDbQueryTextTest do
           {:postgresql, "SELECT 0x1e--'\n, 'hunter2' AS c", "hunter2", "SELECT ?--'\n, ? AS c"},
           {:clickhouse, "SELECT x'4\\' , 'hunter2' --'", "hunter2", "SELECT ?"}
         ] do
-      assert obfuscated(sql, dialect) == text
+      assert obfuscated(sql, database) == text
 
-      for output <- outputs(sql, dialect), output != nil do
+      for output <- outputs(sql, database), output != nil do
         refute output =~ secret
       end
     end
   end
 
   test "a ClickHouse INSERT's data after VALUES or FORMAT is hidden, as its format reader reads it" do
-    for {sql, text, summary, collection} <- [
-          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
-           "t"},
-          {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
-           "t"},
+    for {sql, text, summary} <- [
+          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t"},
+          {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?",
+           "INSERT t"},
           {~s|INSERT INTO t SETTINGS async_insert = 0 FORMAT JSONEachRow {"a":"hunter2","b":"x"}|,
-           "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t", "t"},
+           "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t"},
           {~s|INSERT INTO t (a, b) format CSV "hunter2",x|, "INSERT INTO t (a, b) format CSV ?",
-           "INSERT t", "t"},
+           "INSERT t"},
           {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?",
-           "INSERT t", "t"},
+           "insert t"},
           {"INSERT INTO t SELECT * FROM input('a String, b String') FORMAT TSV\nhunter2\tx\n",
-           "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input", nil},
+           "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input"},
           {"EXPLAIN AST INSERT INTO t FORMAT TSV\nhunter2\tx\n",
-           "EXPLAIN AST INSERT INTO t FORMAT TSV\n?", "INSERT t", "t"}
+           "EXPLAIN AST INSERT INTO t FORMAT TSV\n?", "INSERT t"}
         ] do
-      assert outputs(sql, :clickhouse) == [text, summary, collection]
+      assert outputs(sql, :clickhouse) == [text, summary, nil]
     end
+  end
+
+  test "a ClickHouse INSERT ... SELECT may call the values and format table functions" do
+    assert obfuscated(
+             "INSERT INTO t (a, b) SELECT * FROM values('a String, b String', ('x', 'hunter2'))",
+             :clickhouse
+           ) == "INSERT INTO t (a, b) SELECT * FROM values(?, (?, ?))"
+
+    assert obfuscated(
+             "INSERT INTO t (a, b) SELECT * FROM format(CSV, 'a String, b String', 'y,hunter2')",
+             :clickhouse
+           ) == "INSERT INTO t (a, b) SELECT * FROM format(CSV, ?, ?)"
+  end
+
+  test "a heredoc in a ClickHouse INSERT before its data hides the rest, wherever it closes" do
+    rows = String.duplicate("x\tfiller\n", 30_000)
+    sql = "INSERT INTO d ($a$b, c) FORMAT TSV\n" <> rows <> "y\t$a$\nhunter2\tFROM secret_tbl\n"
+
+    assert outputs(sql, :clickhouse) == ["INSERT INTO d (?", "INSERT d", nil]
+    assert obfuscated("SELECT $a$hunter2$a$ AS b", :clickhouse) == "SELECT ? AS b"
   end
 
   test "a ClickHouse INSERT INTO FUNCTION names the table function" do
     assert outputs("INSERT INTO FUNCTION null('a String') VALUES ('hunter2')", :clickhouse) ==
-             ["INSERT INTO FUNCTION null(?) VALUES ?", "INSERT null", "null"]
+             ["INSERT INTO FUNCTION null(?) VALUES ?", "INSERT null", nil]
 
     assert outputs(
              "INSERT INTO TABLE FUNCTION null('a String, b String') FORMAT TSV\nfrom\thunter2\n",
              :clickhouse
-           ) == ["INSERT INTO TABLE FUNCTION null(?) FORMAT TSV\n?", "INSERT null", "null"]
+           ) == ["INSERT INTO TABLE FUNCTION null(?) FORMAT TSV\n?", "INSERT null", nil]
 
-    assert summary("INSERT INTO function (a) VALUES (1)") == {"INSERT function", ["function"]}
+    assert summary("INSERT INTO function (a) VALUES (1)", :clickhouse) == "INSERT function"
   end
 
   test "ClickHouse statements are split as Lexer.cpp splits them" do
@@ -150,7 +170,7 @@ defmodule OtelDbQueryTextTest do
           {"SELECT x.1.1, (1, 2).2, 1e5x, 0x1p-2, 1_000.5e+3",
            "SELECT x.?.?, (?, ?).?, 1e5x, ?, ?"},
           {".5 + 1", "? + ?"},
-          {"SELECT ‘it’, “a b”, 1 − 2, x", "SELECT ?, “a b”, ? − ?, x"},
+          {"SELECT ‘it’, “a b”, 1 − 2, x", "SELECT ?, “a b”, ? − ?, x"},
           {"SELECT 1 & hunter2", "SELECT ? ?"},
           {"SELECT 1 ! hunter2", "SELECT ? ?"}
         ] do
@@ -190,12 +210,24 @@ defmodule OtelDbQueryTextTest do
            "SELECT length(?"},
           {<<"SELECT '", 0x83, 0x5C, 0x5C, "' AS a, hunter2 --'">>, "SELECT ?"}
         ] do
-      assert {%{"db.query.summary": "SELECT"}, %{"db.query.text": ^text}} =
-               :otel_db_query_text.attributes(sql, nil, :obfuscated, :postgresql)
+      assert outputs(sql) == [text, "SELECT", nil]
     end
 
     assert obfuscated("SELECT E'caf\u00e9\\n', 'hunter2'") == "SELECT ?"
     assert obfuscated("SELECT E'\\n\u00e9', 'hunter2'") == "SELECT ?, ?"
+  end
+
+  test "a Postgres configuration parameter's value is hidden, as SET reads a bare name as one" do
+    for {sql, text} <- [
+          {"SET app.key = hunter2", "SET app.key = ?"},
+          {~s|SET LOCAL app.key TO "hunter2"|, "SET LOCAL app.key TO ?"},
+          {~s|SET SESSION "app"."key" = 'hunter2'|, ~s|SET SESSION "app"."key" = ?|},
+          {"BEGIN; SET app.key = hunter2", "BEGIN; SET app.key = ?"}
+        ] do
+      assert obfuscated(sql) == text
+    end
+
+    assert obfuscated("UPDATE t SET b = 1 WHERE a = 2") == "UPDATE t SET b = ? WHERE a = ?"
   end
 
   test "text the lexer does not recognise hides the rest of the statement" do
@@ -206,7 +238,8 @@ defmodule OtelDbQueryTextTest do
   end
 
   test "text is cut to its first 2048 bytes without splitting a character" do
-    text = :otel_db_query_text.sql(String.duplicate("é", 2_000), :plain, :postgresql)
+    {_, %{"db.query.text": text}} =
+      :otel_db_query_text.attributes(String.duplicate("é", 2_000), nil, :plain, :postgresql)
 
     assert byte_size(text) == 2048
     assert String.valid?(text)
@@ -214,47 +247,83 @@ defmodule OtelDbQueryTextTest do
     assert byte_size(:otel_db_query_text.truncate("a" <> String.duplicate("é", 2_000))) == 2047
   end
 
-  defp summary(sql), do: :otel_db_query_text.summary(sql, :postgresql)
-
-  test "a summary names every operation and the tables it touches, in order" do
-    assert summary(~s|SELECT o0."id" FROM "oban_jobs" AS o0 WHERE o0."state" = $1|) ==
-             {"SELECT oban_jobs", ["oban_jobs"]}
-
-    assert summary(
-             "INSERT INTO shipping_details (order_id, address) SELECT order_id, address FROM orders WHERE order_id = 1"
-           ) ==
-             {"INSERT shipping_details SELECT orders", ["orders", "shipping_details"]}
-
-    assert summary("SELECT * FROM songs s, artists a WHERE s.artist_id = a.id") ==
-             {"SELECT songs artists", ["artists", "songs"]}
-
-    assert summary("select * from songs join public.artists on artists.id = songs.artist_id") ==
-             {"SELECT songs public.artists", ["public.artists", "songs"]}
-
-    assert summary("UPDATE users SET name = 'FROM x' WHERE id = 1") == {"UPDATE users", ["users"]}
-
-    assert summary("DELETE FROM users WHERE id IN (SELECT id FROM banned)") ==
-             {"DELETE users SELECT banned", ["banned", "users"]}
+  test "a summary names every operation and target in order, as written" do
+    for {sql, summary} <- [
+          {~s|SELECT o0."id" FROM "oban_jobs" AS o0 WHERE o0."state" = $1|,
+           ~s|SELECT "oban_jobs"|},
+          {"INSERT INTO shipping_details (order_id, address) SELECT order_id, address FROM orders WHERE order_id = 1",
+           "INSERT shipping_details SELECT orders"},
+          {"SELECT * FROM songs s, artists a WHERE s.artist_id = a.id", "SELECT songs artists"},
+          {"select * from songs join public.artists on artists.id = songs.artist_id",
+           "select songs public.artists"},
+          {~s|SELECT * FROM "song list", "Artists"|, ~s|SELECT "song list" "Artists"|},
+          {"UPDATE users SET name = 'FROM x' WHERE id = 1", "UPDATE users"},
+          {"DELETE FROM users WHERE id IN (SELECT id FROM banned)", "DELETE users SELECT banned"},
+          {"SELECT count(*) FROM (SELECT 1 FROM t) AS sub", "SELECT SELECT t"},
+          {"/* FROM a */ SELECT 'FROM b' -- FROM c\n FROM d", "SELECT d"},
+          {"SELECT * FROM generate_series(1, 3) g, t", "SELECT generate_series t"},
+          {"WITH x AS (DELETE FROM u RETURNING *) INSERT INTO songs SELECT * FROM x",
+           "DELETE u INSERT songs SELECT x"},
+          {"DELETE FROM u USING songs WHERE u.a = songs.id", "DELETE u songs"},
+          {"EXPLAIN (ANALYZE) UPDATE t SET b = 1", "UPDATE t"},
+          {"COPY (SELECT * FROM t) TO STDOUT", "COPY SELECT t"},
+          {"CALL proc(1)", "CALL proc"}
+        ] do
+      assert summary(sql) == summary
+    end
   end
 
-  test "a summary skips subqueries, comments and literals that look like tables" do
-    assert summary("SELECT count(*) FROM (SELECT 1 FROM t) AS sub") == {"SELECT SELECT t", ["t"]}
-    assert summary("/* FROM a */ SELECT 'FROM b' -- FROM c\n FROM d") == {"SELECT d", ["d"]}
+  test "a summary names no operation for a locking clause, an upsert or a MERGE's actions" do
+    oban_fetch =
+      ~s|UPDATE "public"."oban_jobs" AS o0 SET "state" = $$executing$$ FROM (SELECT ss0."id" AS "id" | <>
+        ~s|FROM "public"."oban_jobs" AS ss0 WHERE (ss0."state" = 'available') AND (ss0."queue" = 'default') | <>
+        ~s|ORDER BY ss0."id" LIMIT 5 FOR UPDATE SKIP LOCKED) AS s1 WHERE (o0."id" = s1."id") RETURNING o0."id"|
 
-    assert summary("SELECT * FROM generate_series(1, 10)") ==
-             {"SELECT generate_series", ["generate_series"]}
+    for {sql, summary} <- [
+          {oban_fetch, ~s|UPDATE "public"."oban_jobs" SELECT "public"."oban_jobs"|},
+          {"INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = EXCLUDED.b",
+           "INSERT t"},
+          {"MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET b = u.b WHEN NOT MATCHED THEN INSERT (a) VALUES (u.a)",
+           "MERGE t u"},
+          {"MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN DELETE", "MERGE t u"}
+        ] do
+      assert summary(sql) == summary
+    end
+  end
+
+  test "a summary names no table for FROM or JOIN inside an expression" do
+    assert summary(
+             "SELECT extract(year FROM ts), trim(both 'x' FROM s), a IS DISTINCT FROM b, a IS NOT DISTINCT FROM b FROM t"
+           ) == "SELECT t"
+
+    assert summary("SELECT trim(BOTH ' ' FROM a) FROM t FORMAT Null", :clickhouse) == "SELECT t"
+
+    assert summary("SELECT s FROM t ARRAY JOIN arr AS s LEFT ARRAY JOIN arr AS s2", :clickhouse) ==
+             "SELECT t"
+  end
+
+  test "a summary names every table a DDL statement lists, and an index's table" do
+    for {database, sql, summary} <- [
+          {:postgresql, "TRUNCATE u, songs", "TRUNCATE u songs"},
+          {:postgresql, "TRUNCATE TABLE ONLY u, songs RESTART IDENTITY", "TRUNCATE u songs"},
+          {:postgresql, "DROP TABLE IF EXISTS u, songs CASCADE", "DROP u songs"},
+          {:postgresql, "CREATE UNIQUE INDEX IF NOT EXISTS t_b ON ONLY t (b)", "CREATE t"},
+          {:postgresql, "CREATE INDEX ON t (s)", "CREATE t"},
+          {:clickhouse, "ALTER TABLE t UPDATE b = 'z' WHERE a = 'x'", "ALTER t"},
+          {:clickhouse, "ALTER TABLE t DELETE WHERE a = 'q'", "ALTER t"},
+          {:clickhouse, "SELECT * FROM t AS t1 JOIN t AS t2 USING a", "SELECT t t"},
+          {:clickhouse, "OPTIMIZE TABLE t FINAL", "OPTIMIZE t"}
+        ] do
+      assert summary(sql, database) == summary
+    end
   end
 
   test "a summary reads the statement as obfuscation does, so it names no literal as a table" do
-    assert summary("SELECT /* /* */ FROM hunter2 */ 1 FROM t") == {"SELECT t", ["t"]}
-    assert summary("SELECT 'it\\'s FROM hunter2', 1 FROM t") == {"SELECT", []}
-    assert summary("SELECT * FROM café") == {"SELECT café", ["café"]}
-
-    assert :otel_db_query_text.summary("SELECT 1 # FROM hunter2\nFROM t", :clickhouse) ==
-             {"SELECT t", ["t"]}
-
-    assert :otel_db_query_text.summary(~s|SELECT "a\\" FROM hunter2" FROM t|, :clickhouse) ==
-             {"SELECT t", ["t"]}
+    assert summary("SELECT /* /* */ FROM hunter2 */ 1 FROM t") == "SELECT t"
+    assert summary("SELECT 'it\\'s FROM hunter2', 1 FROM t") == "SELECT"
+    assert summary("SELECT * FROM café") == "SELECT café"
+    assert summary("SELECT 1 # FROM hunter2\nFROM t", :clickhouse) == "SELECT t"
+    assert summary(~s|SELECT "a\\" FROM hunter2" FROM t|, :clickhouse) == ~s|SELECT t|
 
     assert :otel_db_query_text.attributes(
              "SELECT 'a\\', 1 FROM hunter2 --'",
@@ -266,21 +335,24 @@ defmodule OtelDbQueryTextTest do
   end
 
   test "a summary names statements that touch no table" do
-    assert summary("BEGIN") == {"BEGIN", []}
-    assert summary("SELECT 1") == {"SELECT", []}
-    assert summary("TRUNCATE TABLE events") == {"TRUNCATE events", ["events"]}
-    assert summary("COPY users FROM STDIN") == {"COPY users", ["users"]}
-    assert summary("WITH x AS (SELECT 1) SELECT * FROM x") == {"SELECT SELECT x", ["x"]}
-    assert summary("EXPLAIN") == {:undefined, []}
+    assert summary("BEGIN") == "BEGIN"
+    assert summary("SELECT 1") == "SELECT"
+    assert summary("TRUNCATE TABLE events") == "TRUNCATE events"
+    assert summary("COPY users FROM STDIN") == "COPY users"
+    assert summary("SET app.key = hunter2") == "SET"
+    assert summary("WITH x AS (SELECT 1) SELECT * FROM x") == "SELECT SELECT x"
+    assert summary("EXPLAIN") == nil
   end
 
-  test "a summary is cut to 255 bytes" do
+  test "a summary is cut to 255 bytes without cutting a name" do
     tables = Enum.map_join(1..100, ", ", &"table_#{&1}")
-    assert {summary, _tables} = summary("SELECT * FROM " <> tables)
-    assert byte_size(summary) == 255
+    summary = summary("SELECT * FROM " <> tables)
+
+    assert byte_size(summary) <= 255
+    assert summary == Enum.join(["SELECT" | Enum.map(1..28, &"table_#{&1}")], " ")
   end
 
-  test "attributes name the collection only when the statement names one table, as written there" do
+  test "the collection is the source, whatever tables the statement names" do
     assert :otel_db_query_text.attributes(
              "SELECT * FROM users WHERE id = 1",
              "users",
@@ -290,25 +362,14 @@ defmodule OtelDbQueryTextTest do
              {%{"db.query.summary": "SELECT users", "db.collection.name": "users"},
               %{"db.query.text": "SELECT * FROM users WHERE id = ?"}}
 
-    assert :otel_db_query_text.attributes(
-             ~s(SELECT * FROM "other"."users"),
-             "users",
-             :disabled,
-             :postgresql
-           ) ==
-             {%{"db.query.summary": "SELECT other.users", "db.collection.name": "other.users"},
-              %{}}
+    assert outputs(~s(SELECT * FROM "other"."users"), :postgresql, "users") ==
+             [~s(SELECT * FROM "other"."users"), ~s(SELECT "other"."users"), "users"]
 
-    assert :otel_db_query_text.attributes("SELECT 1", "users", :disabled, :postgresql) ==
-             {%{"db.query.summary": "SELECT", "db.collection.name": "users"}, %{}}
+    assert outputs("SELECT * FROM a JOIN b ON a.id = b.id", :postgresql, "a") ==
+             ["SELECT * FROM a JOIN b ON a.id = b.id", "SELECT a b", "a"]
 
-    assert :otel_db_query_text.attributes(
-             "SELECT * FROM a JOIN b ON a.id = b.id",
-             "a",
-             :disabled,
-             :postgresql
-           ) ==
-             {%{"db.query.summary": "SELECT a b"}, %{}}
+    assert outputs("SELECT * FROM generate_series(1, 3)") ==
+             ["SELECT * FROM generate_series(?, ?)", "SELECT generate_series", nil]
 
     assert :otel_db_query_text.attributes("VALUES (1)", nil, :plain, :postgresql) ==
              {%{}, %{"db.query.text": "VALUES (1)"}}
@@ -316,11 +377,7 @@ defmodule OtelDbQueryTextTest do
 
   test "a statement that is not valid UTF-8 still gets its attributes" do
     statement = <<"SELECT * FROM t WHERE name = '", 0xFF, "'">>
-
-    assert {%{"db.query.summary": "SELECT t"}, %{"db.query.text": text}} =
-             :otel_db_query_text.attributes(statement, nil, :obfuscated, :postgresql)
-
-    assert text == "SELECT * FROM t WHERE name = ?"
+    assert outputs(statement) == ["SELECT * FROM t WHERE name = ?", "SELECT t", nil]
   end
 
   test "obfuscation time grows linearly with the number of literals" do
