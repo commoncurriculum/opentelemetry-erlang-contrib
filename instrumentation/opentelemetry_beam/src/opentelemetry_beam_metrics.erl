@@ -119,7 +119,7 @@ setup(Meter, Opts) ->
 
     otel_meter:create_observable_gauge(
       Meter, 'beam.dets.count',
-      fun(_) -> [{length(dets:all()), #{}}] end, [],
+      fun(_) -> [{dets_count(), #{}}] end, [],
       #{description => <<"Erlang VM DETS Tables count.">>,
         unit => '{table}'}),
 
@@ -328,6 +328,13 @@ dirty_run_queue_metrics(_) ->
                 []
         end
     catch _:_ -> []
+    end.
+
+%% dets:all/0 starts the dets server under kernel_safe_sup when it is not running.
+dets_count() ->
+    case whereis(dets) of
+        undefined -> 0;
+        _ -> length(dets:all())
     end.
 
 persistent_term_metrics(_) ->

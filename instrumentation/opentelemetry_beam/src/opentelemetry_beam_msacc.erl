@@ -31,23 +31,27 @@ setup(Meter) ->
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
+%% Meter readers can run the callback concurrently. This server holds no state: it is the one
+%% writer of every collector's atomics, so no gain is counted twice.
 init([]) ->
-    {ok, undefined}.
+    {ok, no_state}.
 
-handle_call({totals, {Index, PreviousSample, Totals}}, _From, State) ->
+handle_call({advance, Collector}, _From, no_state) ->
+    {reply, advance(Collector), no_state}.
+
+handle_cast(_Request, State) ->
+    {noreply, State}.
+
+advance({Index, PreviousSample, Totals}) ->
     keep_accounting_on(),
     Sample = maps:with(maps:keys(Index), sample()),
     Previous = maps:map(fun(_, I) -> atomics:get(PreviousSample, I) end, Index),
     Gains = gains(Previous, Sample),
-    Reply = maps:map(fun(Key, Value) ->
-                             I = maps:get(Key, Index),
-                             ok = atomics:put(PreviousSample, I, Value),
-                             atomics:add_get(Totals, I, maps:get(Key, Gains))
-                     end, Sample),
-    {reply, Reply, State}.
-
-handle_cast(_Request, State) ->
-    {noreply, State}.
+    maps:map(fun(Key, Value) ->
+                     I = maps:get(Key, Index),
+                     ok = atomics:put(PreviousSample, I, Value),
+                     atomics:add_get(Totals, I, maps:get(Key, Gains))
+             end, Sample).
 
 keep_accounting_on() ->
     _ = erlang:system_flag(microstate_accounting, true),
@@ -68,7 +72,7 @@ observe(Collector) ->
 -spec totals(collector()) -> #{key() => non_neg_integer()}.
 totals(Collector) ->
     try
-        gen_server:call(?MODULE, {totals, Collector})
+        gen_server:call(?MODULE, {advance, Collector})
     catch
         exit:_ -> #{}
     end.
