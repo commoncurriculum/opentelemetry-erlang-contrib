@@ -251,6 +251,27 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.query.text": "SELECT ?, ?, $1::int"} = :otel_attributes.map(attributes)
   end
 
+  test "db.query.text hides the rest after an escape string whose end the client encoding decides",
+       %{hostname: hostname} do
+    OpentelemetryPostgrex.setup()
+
+    {:ok, sjis} =
+      Postgrex.start_link(
+        hostname: hostname,
+        port: Application.fetch_env!(:opentelemetry_postgrex, :port),
+        username: "postgres",
+        password: "postgres",
+        database: @database,
+        parameters: [client_encoding: "SJIS"]
+      )
+
+    statement = <<"SELECT length(E'", 0x83, 0x5C, "') AS a, 'hunter2' AS b, 'x' AS c">>
+    assert %{rows: [[1, "hunter2", "x"]]} = Postgrex.query!(sjis, statement, [])
+
+    assert_receive {:span, span(attributes: attributes)}
+    assert %{"db.query.text": "SELECT length(?"} = :otel_attributes.map(attributes)
+  end
+
   test "db.query.text keeps every literal when plain", %{conn: conn} do
     OpentelemetryPostgrex.setup(query_sanitization: false)
 

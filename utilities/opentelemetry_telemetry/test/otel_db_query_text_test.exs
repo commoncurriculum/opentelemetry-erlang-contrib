@@ -113,15 +113,16 @@ defmodule OtelDbQueryTextTest do
 
   test "a ClickHouse INSERT's data after VALUES or FORMAT is hidden, as its format reader reads it" do
     for {sql, text, summary, collection} <- [
-          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t", "t"},
+          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
+           "t"},
           {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
            "t"},
           {~s|INSERT INTO t SETTINGS async_insert = 0 FORMAT JSONEachRow {"a":"hunter2","b":"x"}|,
            "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t", "t"},
           {~s|INSERT INTO t (a, b) format CSV "hunter2",x|, "INSERT INTO t (a, b) format CSV ?",
            "INSERT t", "t"},
-          {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?", "INSERT t",
-           "t"},
+          {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?",
+           "INSERT t", "t"},
           {"INSERT INTO t SELECT * FROM input('a String, b String') FORMAT TSV\nhunter2\tx\n",
            "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input", nil},
           {"EXPLAIN AST INSERT INTO t FORMAT TSV\nhunter2\tx\n",

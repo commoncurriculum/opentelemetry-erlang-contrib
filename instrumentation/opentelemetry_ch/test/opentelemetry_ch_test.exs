@@ -255,6 +255,25 @@ defmodule OpentelemetryChTest do
     assert %{"db.query.text": "SELECT ?, ?, {a:UInt8}"} = :otel_attributes.map(attributes)
   end
 
+  test "an insert's inline rows are left out of db.query.text and db.query.summary", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    for {statement, text} <- [
+          {"INSERT INTO events FORMAT TSV\nfrom\nhunter2\n", "INSERT INTO events FORMAT TSV\n?"},
+          {"INSERT INTO events VALUES ('Ada'); hunter2 is here", "INSERT INTO events VALUES ?"}
+        ] do
+      Ch.query!(conn, statement)
+
+      assert_receive {:span, span(name: "INSERT events", attributes: attributes)}
+
+      assert %{
+               "db.query.text": ^text,
+               "db.query.summary": "INSERT events",
+               "db.collection.name": "events"
+             } = :otel_attributes.map(attributes)
+    end
+  end
+
   test "db.query.text keeps every literal when plain", %{conn: conn} do
     OpentelemetryCh.setup(query_sanitization: false)
 
