@@ -23,6 +23,9 @@ defmodule OpentelemetryOban.SendSpanTest do
     :application.start(:opentelemetry)
     TestHelpers.remove_oban_handlers()
 
+    start_oban(FailingOban, TestEngineThatFails)
+    start_oban(UnnumberedOban, TestEngineWithUnnumberedJobs)
+
     :ok
   end
 
@@ -33,19 +36,19 @@ defmodule OpentelemetryOban.SendSpanTest do
 
   @calls [:insert, :insert!, :insert_all]
 
-  @changesets %{
-    ok: quote(do: TestJob.new(%{})),
-    rejected: quote(do: TestJob.new(%{}, max_attempts: -1)),
-    engine_raise: quote(do: TestJob.new(%{"text" => "nul \u0000 byte"}))
+  @outcomes %{
+    ok: {Oban, quote(do: TestJob.new(%{}))},
+    rejected: {Oban, quote(do: TestJob.new(%{}, max_attempts: -1))},
+    engine_raise: {Oban, quote(do: TestJob.new(%{"text" => "nul \u0000 byte"}))},
+    engine_error: {FailingOban, quote(do: TestJob.new(%{}))}
   }
 
   for {path, {setup_opts, module}} <- @paths,
       call <- @calls,
-      {outcome, changeset} <- @changesets do
+      {outcome, {oban, changeset}} <- @outcomes do
     test "#{call} through #{path}: #{outcome}" do
       OpentelemetryOban.setup(unquote(setup_opts))
-      changeset = unquote(changeset)
-      run(unquote(module), unquote(call), changeset)
+      run(unquote(module), unquote(call), unquote(oban), unquote(changeset))
 
       assert_receive {:span,
                       span(
@@ -66,8 +69,44 @@ defmodule OpentelemetryOban.SendSpanTest do
     end
   end
 
-  defp run(module, :insert_all, changeset), do: attempt(fn -> module.insert_all([changeset]) end)
-  defp run(module, call, changeset), do: attempt(fn -> apply(module, call, [changeset]) end)
+  for {path, {setup_opts, module}} <- @paths do
+    test "a send span through #{path} ends, and the insert returns, even if recording its result raises" do
+      OpentelemetryOban.setup(unquote(setup_opts))
+
+      OpenTelemetry.Tracer.with_span "caller" do
+        caller = OpenTelemetry.Tracer.current_span_ctx()
+        assert {:ok, %Oban.Job{}} = unquote(module).insert(UnnumberedOban, TestJob.new(%{}))
+        assert OpenTelemetry.Tracer.current_span_ctx() == caller
+      end
+
+      assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+      assert_receive {:span, span(name: "send TestJob", parent_span_id: ^caller_span_id)}
+
+      assert unquote(setup_opts) == [] or
+               {OpentelemetryOban.InsertHandler, :insert} in handler_ids()
+    end
+  end
+
+  defp handler_ids, do: Enum.map(:telemetry.list_handlers([:oban, :engine]), & &1.id)
+
+  defp start_oban(name, engine) do
+    start_supervised!(
+      {Oban,
+       name: name,
+       engine: engine,
+       repo: TestRepo,
+       notifier: Oban.Notifiers.PG,
+       insert_trigger: false,
+       testing: :manual},
+      id: name
+    )
+  end
+
+  defp run(module, :insert_all, oban, changeset),
+    do: attempt(fn -> module.insert_all(oban, [changeset]) end)
+
+  defp run(module, call, oban, changeset),
+    do: attempt(fn -> apply(module, call, [oban, changeset]) end)
 
   defp attempt(fun) do
     fun.()
@@ -90,6 +129,10 @@ defmodule OpentelemetryOban.SendSpanTest do
     assert events == []
   end
 
+  defp assert_recorded(:rejected, :insert_all, status, attributes, events) do
+    assert_exception(status, attributes, events, Ecto.InvalidChangesetError)
+  end
+
   defp assert_recorded(:rejected, _call, status, attributes, events) do
     assert status == OpenTelemetry.status(:error, "")
     assert %{"error.type": "Ecto.InvalidChangesetError"} = attributes
@@ -97,12 +140,23 @@ defmodule OpentelemetryOban.SendSpanTest do
   end
 
   defp assert_recorded(:engine_raise, _call, status, attributes, events) do
-    assert status == OpenTelemetry.status(:error, "")
-    assert %{"error.type": "Postgrex.Error"} = attributes
-    assert [event(name: :exception, attributes: event_attributes)] = events
+    assert_exception(status, attributes, events, Postgrex.Error)
+  end
 
-    assert %{"exception.type": "Elixir.Postgrex.Error"} =
-             :otel_attributes.map(event_attributes)
+  defp assert_recorded(:engine_error, _call, status, attributes, events) do
+    assert status == OpenTelemetry.status(:error, "")
+    assert %{"error.type": :_OTHER} = attributes
+    assert events == []
+  end
+
+  defp assert_exception(status, attributes, events, module) do
+    assert status == OpenTelemetry.status(:error, "")
+    assert attributes[:"error.type"] == inspect(module)
+    assert [event(name: :exception, attributes: event_attributes)] = events
+    event_attributes = :otel_attributes.map(event_attributes)
+    assert event_attributes[:"exception.type"] == Atom.to_string(module)
+    assert is_binary(event_attributes[:"exception.message"])
+    assert is_binary(event_attributes[:"exception.stacktrace"])
   end
 
   test "an insert exception with no send span of its own leaves the caller's span alone" do
@@ -121,42 +175,32 @@ defmodule OpentelemetryOban.SendSpanTest do
     assert :otel_attributes.map(attributes) == %{}
   end
 
-  test "a send span ends and gives the caller its span back even if recording its result raises" do
-    OpentelemetryOban.setup(insert: [])
-    metadata = %{changesets: [], telemetry_span_context: make_ref()}
-
-    OpenTelemetry.Tracer.with_span "caller" do
-      caller = OpenTelemetry.Tracer.current_span_ctx()
-      :telemetry.execute([:oban, :engine, :insert_all_jobs, :start], %{}, metadata)
-
-      :telemetry.execute(
-        [:oban, :engine, :insert_all_jobs, :stop],
-        %{},
-        Map.put(metadata, :jobs, [:not_a_job])
-      )
-
-      assert OpenTelemetry.Tracer.current_span_ctx() == caller
-    end
-
-    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
-    assert_receive {:span, span(name: "send", parent_span_id: ^caller_span_id)}
-    assert {OpentelemetryOban.InsertHandler, :insert} in handler_ids()
-  end
-
   test "the insert option fails at setup on an Oban without the insert telemetry it needs" do
+    {:ok, keys} = :application.get_all_key(:oban)
+
     for vsn <- [~c"2.16.3", nil] do
+      {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io})
+      :ok = :peer.call(peer, :code, :add_pathsa, [:code.get_path()])
+
+      if vsn do
+        :ok =
+          :peer.call(peer, :application, :load, [
+            {:application, :oban, Keyword.put(keys, :vsn, vsn)}
+          ])
+      end
+
       error =
         assert_raise ArgumentError, fn ->
-          OpentelemetryOban.InsertHandler.ensure_supported_oban!(vsn)
+          :peer.call(peer, OpentelemetryOban, :setup, [[insert: []]])
         end
 
       assert error.message ==
                "OpentelemetryOban's insert option requires oban >= 2.17.0, " <>
                  "found #{vsn || "none"}. Upgrade oban or use OpentelemetryOban.insert/3."
+
+      :peer.stop(peer)
     end
 
-    assert :ok == OpentelemetryOban.InsertHandler.ensure_supported_oban!(~c"2.17.0")
+    assert :ok == OpentelemetryOban.setup(insert: [])
   end
-
-  defp handler_ids, do: Enum.map(:telemetry.list_handlers([:oban, :engine]), & &1.id)
 end

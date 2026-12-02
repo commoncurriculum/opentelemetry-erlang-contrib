@@ -141,7 +141,7 @@ defmodule OpentelemetryOban.JobHandler do
         :"oban.job.attempt" => attempt,
         :"oban.job.max_attempts" => max_attempts
       }
-      |> OpentelemetryOban.SendSpan.put_message_id(id)
+      |> OpentelemetryOban.Attributes.put_message_id(id)
       |> put_timestamp(:"oban.job.inserted_at", inserted_at)
       |> put_timestamp(:"oban.job.scheduled_at", scheduled_at)
       |> put_timestamp(:"oban.job.attempted_at", attempted_at)

@@ -45,18 +45,26 @@
 * `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
   `send` and `process` spans. It was an integer.
 * `send` spans record a failed insert the same way through `insert`, `insert!` and `insert_all`,
-  whether made with the `OpentelemetryOban` wrappers or plain `Oban` calls under `insert: []`: an
-  error status with no description, and `error.type`. An invalid changeset is
-  `Ecto.InvalidChangesetError` with no exception event, since the exception's message carries the
-  job's args. Anything else raised, such as a `Postgrex.Error`, adds an exception event. For the
-  wrappers this changes:
-  * `OpentelemetryOban.insert` returning `{:error, changeset}` marks the span as an error; it left
+  whether made with the `OpentelemetryOban` wrappers or plain `Oban` calls under `insert: []`. The
+  span gets an error status with no description, as `process` spans do, and `error.type`:
+  * An insert the engine rejects is `Ecto.InvalidChangesetError` when the job's changeset is invalid,
+    and `_OTHER` otherwise, such as an engine returning `{:error, reason}`. It records no exception
+    event, since nothing was raised inside the span.
+  * An exception raised during the insert, such as a `Postgrex.Error`, is recorded as an exception
+    event (`exception.type`, `exception.message` and `exception.stacktrace`) and its module is the
+    `error.type`.
+
+  For the wrappers this changes:
+  * `OpentelemetryOban.insert` returning `{:error, reason}` marks the span as an error; it left
     the status unset.
-  * `OpentelemetryOban.insert!` no longer records an exception event for an invalid changeset.
+  * `OpentelemetryOban.insert!` raises after its span ends, as `Oban.insert!` does, so a rejected
+    insert records the same as `OpentelemetryOban.insert` and no exception event.
   * `OpentelemetryOban.insert` and `OpentelemetryOban.insert_all` record an exception they raise;
     they recorded nothing.
   * `OpentelemetryOban.insert_all` sets `messaging.batch.message_count` to the number of jobs
     inserted, and updates the span name to match them, as the `insert: []` handler does.
+  * A failure while recording a wrapper's span is logged as a warning instead of raising after
+    the job was inserted, as the `insert: []` handler already did.
 
 ### Fixed
 

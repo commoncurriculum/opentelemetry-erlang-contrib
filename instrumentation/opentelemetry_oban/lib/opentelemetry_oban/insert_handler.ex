@@ -10,7 +10,9 @@ defmodule OpentelemetryOban.InsertHandler do
   # Oban 2.17 added the changeset to the insert_job start metadata.
   @oban_requirement ">= 2.17.0"
 
-  def ensure_supported_oban!(vsn) do
+  def ensure_supported_oban! do
+    vsn = Application.spec(:oban, :vsn)
+
     unless vsn && Version.match?(to_string(vsn), @oban_requirement) do
       raise ArgumentError,
             "OpentelemetryOban's insert option requires oban #{@oban_requirement}, " <>
@@ -43,33 +45,25 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   def handle_event([:oban, :engine, :insert_job, :start], _measurements, metadata, _config) do
-    OpentelemetryTelemetry.start_telemetry_span(
-      @tracer_id,
-      SendSpan.name(metadata.changeset),
-      metadata,
-      %{kind: :producer, attributes: SendSpan.attributes(metadata.changeset)}
-    )
-  rescue
-    exception -> warn(exception)
+    SendSpan.safely(fn -> start_span(SendSpan.start(metadata.changeset), metadata) end)
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :start], _measurements, metadata, _config) do
-    {name, attributes} = SendSpan.batch(metadata.changesets)
-
-    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
-      kind: :producer,
-      attributes: attributes
-    })
-  rescue
-    exception -> warn(exception)
+    SendSpan.safely(fn -> start_span(SendSpan.start_batch(metadata.changesets), metadata) end)
   end
 
+  # Oban's stop metadata has the job only when the insert succeeded.
   def handle_event([:oban, :engine, :insert_job, :stop], _measurements, metadata, _config) do
-    end_span_after(metadata, &SendSpan.record_result(&1, insert_result(metadata)))
+    end_span_after(metadata, fn ctx ->
+      case metadata do
+        %{job: job} -> SendSpan.record_inserted(ctx, job)
+        %{changeset: changeset} -> SendSpan.record_rejected(ctx, changeset)
+      end
+    end)
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :stop], _measurements, metadata, _config) do
-    end_span_after(metadata, &SendSpan.record_result(&1, metadata.jobs))
+    end_span_after(metadata, &SendSpan.record_batch_inserted(&1, metadata.jobs))
   end
 
   def handle_event(
@@ -105,23 +99,21 @@ defmodule OpentelemetryOban.InsertHandler do
       {:ok, args, opts}
   end
 
-  # Oban's stop metadata has the job only when the insert succeeded. Oban's engines reject an
-  # insert with an error changeset, which the metadata doesn't carry.
-  defp insert_result(%{job: job}), do: {:ok, job}
-  defp insert_result(%{changeset: changeset}), do: {:error, changeset}
-
-  defp end_span_after(metadata, fun) do
-    case OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata) do
-      :undefined -> :ok
-      ctx -> fun.(ctx)
-    end
-  rescue
-    exception -> warn(exception)
-  after
-    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
+  defp start_span({name, attributes}, metadata) do
+    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
+      kind: :producer,
+      attributes: attributes
+    })
   end
 
-  defp warn(exception) do
-    Logger.warning("OpentelemetryOban insert span failed: #{Exception.message(exception)}")
+  defp end_span_after(metadata, fun) do
+    SendSpan.safely(fn ->
+      case OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata) do
+        :undefined -> :ok
+        ctx -> fun.(ctx)
+      end
+    end)
+  after
+    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
   end
 end
