@@ -4,93 +4,41 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([child_specs/0, start_link/1, max_heap_size_filter/2]).
+-export([child_specs/0, start_link/2, max_heap_size_filter/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
 
 -define(REPEAT_AFTER_MS, 60000).
 -define(FILTER, opentelemetry_beam_max_heap_size).
 
+%% The host's max_heap_size is read here, before the server sets ours, so a restarted server
+%% does not take ours for the host's.
 child_specs() ->
-    case lists:flatmap(fun setting/1, [large_heap_bytes, long_gc_ms, long_schedule_ms, busy_port,
-                                      busy_dist_port, long_message_queue, max_heap_size]) of
-        [] -> [];
-        Watches -> [#{id => ?MODULE, start => {?MODULE, start_link, [Watches]}}]
-    end.
-
-start_link(Watches) ->
-    gen_server:start_link({local, ?MODULE}, ?MODULE, Watches, []).
-
-setting(Key) ->
-    case application:get_env(opentelemetry_beam, Key) of
-        undefined ->
+    case opentelemetry_beam_system_monitor_config:watches() of
+        [] ->
             [];
-        {ok, Value} ->
-            case watch(Key, Value) of
-                {ok, Watches} ->
-                    Watches;
-                {ignored, Why} ->
-                    ?LOG_WARNING("opentelemetry_beam ignores ~ts ~0p: ~ts", [Key, Value, Why]),
-                    []
-            end
+        Watches ->
+            Host = erlang:system_info(max_heap_size),
+            [#{id => ?MODULE, start => {?MODULE, start_link, [Watches, Host]}}]
     end.
 
-watch(large_heap_bytes, Bytes) ->
-    WordSize = erlang:system_info(wordsize),
-    case in_range(Bytes, WordSize) of
-        true -> {ok, [{large_heap, Bytes div WordSize}]};
-        false -> {ignored, expected_range(WordSize)}
-    end;
-watch(long_gc_ms, Ms) ->
-    case in_range(Ms, 1) of
-        true -> {ok, [{long_gc, Ms}]};
-        false -> {ignored, expected_range(1)}
-    end;
-watch(long_schedule_ms, Ms) ->
-    case in_range(Ms, 1) of
-        true -> {ok, [{long_schedule, Ms}]};
-        false -> {ignored, expected_range(1)}
-    end;
-watch(long_message_queue, {Disable, Enable}) when is_integer(Disable), 0 =< Disable, Disable < Enable ->
-    case {in_range(Enable, 1), long_message_queue_supported()} of
-        {true, true} -> {ok, [{long_message_queue, {Disable, Enable}}]};
-        {true, false} -> {ignored, "the VM supports it from OTP 27"};
-        {false, _} -> {ignored, expected_lengths()}
-    end;
-watch(long_message_queue, _) ->
-    {ignored, expected_lengths()};
-watch(Switch, Enabled) when is_boolean(Enabled) ->
-    {ok, [Switch || Enabled]};
-watch(_Switch, _) ->
-    {ignored, "expected true or false"}.
+start_link(Watches, Host) ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, {Watches, Host}, []).
 
-in_range(Value, Min) ->
-    is_integer(Value) andalso Min =< Value andalso Value =< max_limit().
-
-expected_range(Min) ->
-    io_lib:format("expected an integer from ~b to ~b", [Min, max_limit()]).
-
-expected_lengths() ->
-    io_lib:format("expected {Disable, Enable} with 0 =< Disable < Enable =< ~b", [max_limit()]).
-
-%% erlang:system_monitor/2 takes limits up to an unsigned word, but on OTP 27 a long_message_queue
-%% length only up to a signed word.
-max_limit() ->
-    (1 bsl (8 * erlang:system_info(wordsize) - 1)) - 1.
-
-%% erlang:system_monitor/2 documents long_message_queue since OTP 27.0.
-long_message_queue_supported() ->
-    list_to_integer(erlang:system_info(otp_release)) >= 27.
-
-init(Watches) ->
+init({Watches, Host}) ->
     process_flag(trap_exit, true),
-    hold_system_monitor(lists:delete(max_heap_size, Watches)),
     _ = logger:remove_primary_filter(?FILTER),
-    case lists:member(max_heap_size, Watches) of
-        true -> _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, self()});
-        false -> ok
-    end,
+    MaxHeapSize = case lists:keytake(max_heap_size, 1, Watches) of
+                      {value, {max_heap_size, Ours}, Events} ->
+                          hold_system_monitor(Events),
+                          hold_max_heap_size(Ours, Host),
+                          _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, self()}),
+                          #{ours => Ours, host => Host};
+                      false ->
+                          hold_system_monitor(Watches),
+                          none
+                  end,
     erlang:send_after(?REPEAT_AFTER_MS, self(), forget_reported),
-    {ok, #{reported => #{}}}.
+    {ok, #{reported => #{}, max_heap_size => MaxHeapSize}}.
 
 %% The VM has one system monitor per node. This takes it only while nobody holds it, and the VM
 %% clears it when this process exits if it is still ours, so the host's always wins. A host
@@ -118,6 +66,30 @@ hand_back(Host) ->
             ok
     end.
 
+%% The default applies to processes spawned after it is set. Ours replaces only the host's
+%% unlimited default; a host limit stays and its reports become spans too.
+hold_max_heap_size(Ours, Host) ->
+    case erlang:system_info(max_heap_size) of
+        Ours ->
+            ok;
+        #{size := 0} = Host ->
+            swap_max_heap_size(Host, Ours);
+        HostLimit ->
+            ?LOG_NOTICE("opentelemetry_beam leaves max_heap_size ~0p in place", [HostLimit])
+    end.
+
+%% A max_heap_size set between the check and the swap is put back.
+swap_max_heap_size(Expected, New) ->
+    case erlang:system_info(max_heap_size) of
+        Expected ->
+            case erlang:system_flag(max_heap_size, New) of
+                Expected -> ok;
+                Changed -> _ = erlang:system_flag(max_heap_size, Changed), ok
+            end;
+        _ ->
+            ok
+    end.
+
 %% The VM reports a process over its max_heap_size through the logger. The filter adds a span and
 %% keeps the log line.
 max_heap_size_filter(#{meta := #{error_logger := #{emulator := true}}, msg := {Format, Args}}, Server)
@@ -137,8 +109,10 @@ max_heap_size_reached(Server, [Pid, Words | _]) when is_pid(Pid), is_integer(Wor
 max_heap_size_reached(_, _) ->
     ok.
 
-terminate(_Reason, _State) ->
+terminate(_Reason, #{max_heap_size := #{ours := Ours, host := Host}}) ->
     _ = logger:remove_primary_filter(?FILTER),
+    swap_max_heap_size(Ours, Host);
+terminate(_Reason, #{max_heap_size := none}) ->
     ok.
 
 handle_call(_Request, _From, State) ->

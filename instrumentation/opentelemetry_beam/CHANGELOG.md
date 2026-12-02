@@ -20,16 +20,17 @@
   totals kept with the registered callback: they never go backwards when something resets the
   VM's counters (`msacc:start/1`, `msacc:reset/0`) or the application restarts. A collection that
   sees some threads reset and others not yet counts each thread on its own.
-* `max_heap_size_bytes` is gone: the application no longer sets the VM's `max_heap_size`, which
-  lifted a host's `+hmax` and its `kill => true`. `max_heap_size => true` turns the VM's
-  maximum heap size report, from the host's own limit, into the `beam.process.max_heap_size` span,
-  and `beam.process.max_heap_size` is that process's limit.
+* `max_heap_size_bytes` sets the VM's default `max_heap_size` only over the unlimited default, so
+  a host's `+hmax` and its `kill => true` stay, and their reports become spans too. On stop the
+  previous default is put back only if the default is still the application's, and the host's
+  default is read before the monitor process starts, so a restarted process does not take its
+  own default for the host's. `beam.process.max_heap_size` is the limit in the VM's report.
 * The application installs its system monitor only when none is installed, and never replaces or
   restores the host's. The VM clears the application's monitor when its process exits, so a
   restart or a stop leaves a monitor the host installed meanwhile in place.
 * System monitor settings out of range (up to the largest signed machine word), of the wrong type
   or unsupported by the VM are ignored with a warning instead of stopping the application.
-  `long_message_queue` is taken from OTP 27, by version.
+  `long_message_queue` and `max_heap_size_bytes` are taken from OTP 27, by version.
 * `beam.dets.count` no longer starts the `dets` server under `kernel_safe_sup`; it is 0 while the
   server is not running.
 * `beam.process.large_heap`'s `beam.process.memory` is the heap the garbage collection left, from

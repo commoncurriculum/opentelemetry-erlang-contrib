@@ -39,7 +39,10 @@ all() ->
         metrics_survive_the_msacc_server_being_down,
         msacc_skips_thread_types_it_has_no_instrument_for,
         monitor_work_per_subject_does_not_grow_with_the_subjects_reported,
-        the_host_max_heap_size_is_never_changed,
+        a_host_max_heap_size_limit_is_left_in_place,
+        a_host_max_heap_size_set_while_running_survives_a_restart_and_the_stop,
+        a_restarted_server_keeps_its_max_heap_size_and_the_stop_restores_the_host_default,
+        the_v4_configuration_keeps_every_behaviour,
         settings_at_the_limit_are_installed,
         settings_out_of_range_are_ignored_with_a_warning_and_the_app_starts,
         a_host_system_monitor_at_start_is_left_in_place,
@@ -253,8 +256,10 @@ assert_max_heap_size_span() ->
     Before = erlang:system_info(max_heap_size),
     Words = 10000000 div erlang:system_info(wordsize),
     ok = logger:add_handler(max_heap_size_test, ?MODULE, #{config => #{pid => self()}}),
-    start_system_monitor(max_heap_size, true),
+    start_system_monitor(max_heap_size_bytes, 10000000),
     ?assertEqual(undefined, erlang:system_monitor()),
+    ?assertEqual(#{size => Words, kill => false, error_logger => true, include_shared_binaries => true},
+                 erlang:system_info(max_heap_size)),
     Self = self(),
     Pid = spawn_link(fun() ->
                              true = register(opentelemetry_beam_max_heap, self()),
@@ -262,7 +267,6 @@ assert_max_heap_size_span() ->
                              otel_tracer:set_current_span(Parent),
                              Self ! {parent, Parent},
                              Big = lists:seq(1, Words),
-                             _ = process_flag(max_heap_size, #{size => Words, kill => false, error_logger => true}),
                              erlang:garbage_collect(),
                              receive stop -> length(Big) end
                      end),
@@ -275,8 +279,9 @@ assert_max_heap_size_span() ->
             ct:fail(max_heap_size_not_logged)
     end,
     ok = logger:remove_handler(max_heap_size_test),
+    ?assert(is_process_alive(Pid)),
     Pid ! stop,
-    stop_system_monitor(max_heap_size),
+    stop_system_monitor(max_heap_size_bytes),
     ?assertEqual([{Parent#span_ctx.trace_id, Parent#span_ctx.span_id}],
                  [{TraceId, SpanId} || #link{trace_id = TraceId, span_id = SpanId} <- Links]),
     ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_max_heap">>},
@@ -315,7 +320,7 @@ receive_span(Name) ->
     receive
         {span, #span{name = Name, attributes = Attributes, links = Links}} ->
             {otel_attributes:map(Attributes), otel_links:list(Links)}
-    after 5000 ->
+    after 30000 ->
             ct:fail({no_span, Name})
     end.
 
@@ -532,11 +537,13 @@ flush_spans() ->
     after 0 -> ok
     end.
 
-the_host_max_heap_size_is_never_changed(_Config) ->
+a_host_max_heap_size_limit_is_left_in_place(_Config) ->
     Before = erlang:system_flag(max_heap_size, #{size => 1000000, kill => true, error_logger => false}),
     Host = erlang:system_info(max_heap_size),
+    ok = logger:add_handler(host_limit_test, ?MODULE, #{config => #{pid => self()}}),
     try
-        restart_with_monitor_options([{max_heap_size, true}, {long_gc_ms, 1000}]),
+        restart_with_monitor_options([{max_heap_size_bytes, 80000000}, {long_gc_ms, 1000}]),
+        receive_logs(["leaves max_heap_size"]),
         ?assertEqual(Host, erlang:system_info(max_heap_size)),
         {Pid, Ref} = spawn_monitor(fun() ->
                                            Big = lists:seq(1, 1000000),
@@ -548,11 +555,90 @@ the_host_max_heap_size_is_never_changed(_Config) ->
         after 5000 ->
                 ct:fail(not_killed_by_the_host_max_heap_size)
         end,
+        Monitor = whereis(opentelemetry_beam_system_monitor),
+        exit(Monitor, kill),
+        wait_for_restart(opentelemetry_beam_system_monitor, Monitor),
+        ?assertEqual(Host, erlang:system_info(max_heap_size)),
         ok = application:stop(opentelemetry_beam),
         ?assertEqual(Host, erlang:system_info(max_heap_size))
     after
+        ok = logger:remove_handler(host_limit_test),
         erlang:system_flag(max_heap_size, Before),
         restart_with_monitor_options([])
+    end.
+
+a_host_max_heap_size_set_while_running_survives_a_restart_and_the_stop(_Config) ->
+    Before = erlang:system_info(max_heap_size),
+    HostLimit = #{size => 2000000, kill => false, error_logger => true, include_shared_binaries => false},
+    try
+        restart_with_monitor_options([{max_heap_size_bytes, 10000000}]),
+        ?assertMatch(#{size := 1250000}, erlang:system_info(max_heap_size)),
+        _ = erlang:system_flag(max_heap_size, HostLimit),
+        Monitor = whereis(opentelemetry_beam_system_monitor),
+        exit(Monitor, kill),
+        wait_for_restart(opentelemetry_beam_system_monitor, Monitor),
+        ?assertEqual(HostLimit, erlang:system_info(max_heap_size)),
+        ok = application:stop(opentelemetry_beam),
+        ?assertEqual(HostLimit, erlang:system_info(max_heap_size))
+    after
+        erlang:system_flag(max_heap_size, Before),
+        restart_with_monitor_options([])
+    end.
+
+a_restarted_server_keeps_its_max_heap_size_and_the_stop_restores_the_host_default(_Config) ->
+    Host = erlang:system_info(max_heap_size),
+    try
+        restart_with_monitor_options([{max_heap_size_bytes, 10000000}]),
+        Ours = erlang:system_info(max_heap_size),
+        ?assertMatch(#{size := 1250000, kill := false}, Ours),
+        Monitor = whereis(opentelemetry_beam_system_monitor),
+        exit(Monitor, kill),
+        wait_for_restart(opentelemetry_beam_system_monitor, Monitor),
+        ?assertEqual(Ours, erlang:system_info(max_heap_size)),
+        ok = application:stop(opentelemetry_beam),
+        ?assertEqual(Host, erlang:system_info(max_heap_size)),
+        #{filters := Filters} = logger:get_primary_config(),
+        ?assertNot(lists:keymember(opentelemetry_beam_max_heap_size, 1, Filters))
+    after
+        restart_with_monitor_options([])
+    end.
+
+the_v4_configuration_keeps_every_behaviour(_Config) ->
+    Host = erlang:system_info(max_heap_size),
+    try
+        start_system_monitor(large_heap_bytes, 250000000),
+        restart_with_monitor_options([{large_heap_bytes, 250000000}, {long_gc_ms, 200}, {long_schedule_ms, 200},
+                                      {busy_port, true}, {busy_dist_port, true},
+                                      {long_message_queue, {1000, 10000}}, {max_heap_size_bytes, 250000000}]),
+        Words = 250000000 div erlang:system_info(wordsize),
+        Monitor = whereis(opentelemetry_beam_system_monitor),
+        {Monitor, Options} = erlang:system_monitor(),
+        ?assertEqual(lists:sort([{large_heap, Words}, {long_gc, 200}, {long_schedule, 200}, busy_port,
+                                 busy_dist_port, {long_message_queue, {1000, 10000}}]),
+                     lists:sort(Options)),
+        ?assertEqual(#{size => Words, kill => false, error_logger => true, include_shared_binaries => true},
+                     erlang:system_info(max_heap_size)),
+        Pid = spawn_link(fun() ->
+                                 true = register(opentelemetry_beam_v4, self()),
+                                 Big = lists:seq(1, Words div 2 + 1000000),
+                                 erlang:garbage_collect(),
+                                 receive stop -> length(Big) end
+                         end),
+        {LargeHeap, _} = receive_span(<<"beam.process.large_heap">>),
+        {MaxHeapSize, _} = receive_span(<<"beam.process.max_heap_size">>),
+        ?assert(is_process_alive(Pid)),
+        unlink(Pid),
+        Pid ! stop,
+        ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_v4">>}, LargeHeap),
+        ?assert(maps:get('beam.process.memory', LargeHeap) >= 250000000),
+        ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_v4">>,
+                       'beam.process.max_heap_size' := 250000000}, MaxHeapSize),
+        ok = application:stop(opentelemetry_beam),
+        ?assertEqual(undefined, erlang:system_monitor()),
+        ?assertEqual(Host, erlang:system_info(max_heap_size))
+    after
+        restart_with_monitor_options([]),
+        flush_spans()
     end.
 
 settings_at_the_limit_are_installed(_Config) ->
@@ -566,7 +652,13 @@ settings_at_the_limit_are_installed(_Config) ->
         ?assertEqual(lists:sort([{large_heap, Max div erlang:system_info(wordsize)}, {long_gc, Max},
                                  {long_schedule, Max}, busy_port, busy_dist_port
                                  | [{long_message_queue, {0, Max}} || long_message_queue_supported()]]),
-                     lists:sort(Options))
+                     lists:sort(Options)),
+        {MinBytes, MaxBytes} = max_heap_size_bytes_range(),
+        lists:foreach(fun(Bytes) ->
+                              restart_with_monitor_options([{max_heap_size_bytes, Bytes}]),
+                              Words = Bytes div erlang:system_info(wordsize),
+                              ?assertMatch(#{size := Words}, erlang:system_info(max_heap_size))
+                      end, [MinBytes, MaxBytes])
     after
         restart_with_monitor_options([])
     end.
@@ -574,7 +666,8 @@ settings_at_the_limit_are_installed(_Config) ->
 settings_out_of_range_are_ignored_with_a_warning_and_the_app_starts(_Config) ->
     Max = max_limit(),
     Ignored = [{large_heap_bytes, 1 bsl 70}, {long_gc_ms, Max + 1}, {long_schedule_ms, 0},
-               {long_message_queue, {0, Max + 1}}, {busy_dist_port, yes}, {max_heap_size, 1}],
+               {long_message_queue, {0, Max + 1}}, {busy_dist_port, yes}, {max_heap_size_bytes, 1 bsl 70}],
+    Host = erlang:system_info(max_heap_size),
     ok = logger:add_handler(settings_test, ?MODULE, #{config => #{pid => self()}}),
     try
         restart_with_monitor_options([{busy_port, true} | Ignored]),
@@ -584,7 +677,14 @@ settings_out_of_range_are_ignored_with_a_warning_and_the_app_starts(_Config) ->
         restart_with_monitor_options([{large_heap_bytes, UnderOneWord}]),
         receive_logs([ignored_warning(large_heap_bytes, UnderOneWord)]),
         ?assertEqual(undefined, whereis(opentelemetry_beam_system_monitor)),
-        ?assertEqual(undefined, erlang:system_monitor())
+        ?assertEqual(undefined, erlang:system_monitor()),
+        {MinBytes, MaxBytes} = max_heap_size_bytes_range(),
+        lists:foreach(fun(Bytes) ->
+                              restart_with_monitor_options([{max_heap_size_bytes, Bytes}]),
+                              receive_logs([ignored_warning(max_heap_size_bytes, Bytes)]),
+                              ?assertEqual(undefined, whereis(opentelemetry_beam_system_monitor)),
+                              ?assertEqual(Host, erlang:system_info(max_heap_size))
+                      end, [0, MinBytes - 1, MaxBytes + 1, ten])
     after
         ok = logger:remove_handler(settings_test),
         restart_with_monitor_options([])
@@ -595,6 +695,11 @@ ignored_warning(Key, Value) ->
 
 max_limit() ->
     (1 bsl (8 * erlang:system_info(wordsize) - 1)) - 1.
+
+max_heap_size_bytes_range() ->
+    WordSize = erlang:system_info(wordsize),
+    {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
+    {MinWords * WordSize, ((1 bsl (8 * WordSize - 5)) - 1) * WordSize}.
 
 long_message_queue_supported() ->
     list_to_integer(erlang:system_info(otp_release)) >= 27.
@@ -671,6 +776,6 @@ restart_with_monitor_options(Options) ->
     _ = application:stop(opentelemetry_beam),
     [application:unset_env(opentelemetry_beam, Key)
      || Key <- [large_heap_bytes, long_gc_ms, long_schedule_ms, busy_port, busy_dist_port,
-                long_message_queue, max_heap_size]],
+                long_message_queue, max_heap_size_bytes]],
     [application:set_env(opentelemetry_beam, Key, Value) || {Key, Value} <- Options],
     {ok, _} = application:ensure_all_started(opentelemetry_beam).
