@@ -1,5 +1,12 @@
 {
   "otp_version": ["29.1", "28.5.0.6", "27.3.4.17"],
   "rebar3_version": ["3.27.0"],
-  "os": ["ubuntu-24.04"]
+  "os": ["ubuntu-24.04"],
+  "package_defaults": {
+    "command": "ct",
+    "tests": true
+  },
+  "packages": {
+    "opentelemetry_process_propagator": { "command": "xref", "tests": false }
+  }
 }

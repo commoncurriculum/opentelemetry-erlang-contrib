@@ -14,15 +14,10 @@
 %%    The first 32 bits is the timestamp, the remaining 96 bits are random
 -spec generate_trace_id() -> opentelemetry:trace_id().
 generate_trace_id() ->
-    Random = rand:uniform(2 bsl (95 - 1)),
     TimeStamp = os:system_time(second),
-
-    HiBytes = binary:encode_unsigned(TimeStamp),
-    LoBytes = binary:encode_unsigned(Random),
-
-    TraceIdBytes = <<HiBytes/binary, LoBytes/binary>>,
-
-    binary:decode_unsigned(TraceIdBytes).
+    Random = rand:uniform(1 bsl 96) - 1,
+    <<TraceId:128>> = <<TimeStamp:32, Random:96>>,
+    TraceId.
 
 -spec generate_span_id() -> opentelemetry:span_id().
 generate_span_id() ->

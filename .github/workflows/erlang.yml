@@ -4,11 +4,16 @@ on:
   pull_request:
     branches:
       - "main"
-    types: [opened, reopened, synchronize, labeled]
+    types: [opened, reopened, synchronize]
 
   push:
     branches:
       - "main"
+
+  schedule:
+    - cron: "0 6 * * 1"
+
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,255 +22,62 @@ concurrency:
   group: ci-${{ github.head_ref || github.run_id }}-erlang
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test-matrix:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      count: ${{ steps.matrix.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read file
-        id: set-matrix
+          fetch-depth: 2
+      - name: Packages to test
+        id: matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: .github/scripts/test-matrix.sh erlang >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: [test-matrix]
+    if: needs.test-matrix.outputs.count != '0'
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.package.name }} rebar3 ${{ matrix.package.command }} on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.package.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-type: strict
+          otp-version: ${{ matrix.otp_version }}
+          rebar3-version: ${{ matrix.rebar3_version }}
+      - name: Cache Hex packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/rebar3/hex/hexpm/packages
+          key: ${{ runner.os }}-rebar3-hex-${{ matrix.package.name }}-${{ hashFiles(format('{0}/rebar.config', matrix.package.dir), format('{0}/rebar.lock', matrix.package.dir)) }}
+          restore-keys: ${{ runner.os }}-rebar3-hex-${{ matrix.package.name }}-
+      - name: Test
+        env:
+          COMMAND: ${{ matrix.package.command }}
+          TESTS: ${{ matrix.package.tests }}
         run: |
-          matrixStringifiedObject="$(jq -c . .github/erlang-test-matrix.json)"
-          echo "matrix=$matrixStringifiedObject" >> $GITHUB_OUTPUT
-
-  opentelemetry-aws-xray:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_aws_xray'))
-    env:
-      app: "opentelemetry_aws_xray"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry AWS X-Ray test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-cowboy:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_cowboy'))
-    env:
-      app: "opentelemetry_cowboy"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Cowboy test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-beam:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_beam'))
-    env:
-      app: "opentelemetry_beam"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry BEAM test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-elli:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_elli'))
-    env:
-      app: "opentelemetry_elli"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Elli test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-grpcbox:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_grpcbox'))
-    env:
-      app: "opentelemetry_grpcbox"
-    defaults:
-      run:
-        working-directory: instrumentation/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry GRPCBox test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  opentelemetry-telemetry:
-    needs: [test-matrix]
-    if: github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_telemetry'))
-    env:
-      app: "opentelemetry_telemetry"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Opentelemetry Telemetry test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 ct
-
-  otel-http:
-    needs: [test-matrix]
-    if: (contains(github.event.pull_request.labels.*.name, 'erlang') && contains(github.event.pull_request.labels.*.name, 'otel_http'))
-    env:
-      app: "otel_http"
-    defaults:
-      run:
-        working-directory: utilities/${{ env.app }}
-    runs-on: ${{ matrix.os }}
-    name: Otel HTTP test on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-type: strict
-          otp-version: ${{ matrix.otp_version }}
-          rebar3-version: ${{ matrix.rebar3_version }}
-      - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.rebar3_version }}-v3-${{ hashFiles('**/rebar.lock') }}
-      - name: Fetch deps
-        if: steps.deps-cache.outputs.cache-hit != 'true'
-        run: rebar3 get-deps
-      - name: Test
-        run: rebar3 eunit
+          rebar3 "$COMMAND" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if [ "$TESTS" = true ] && ! sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -qE '(All|Passed) [1-9][0-9]* tests'; then
+            echo "::error::rebar3 $COMMAND ran no tests"
+            exit 1
+          fi
