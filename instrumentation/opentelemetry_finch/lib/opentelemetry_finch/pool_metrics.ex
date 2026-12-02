@@ -38,12 +38,10 @@ defmodule OpentelemetryFinch.PoolMetrics do
       {pool, [%{__struct__: Finch.HTTP1.PoolMetrics} | _] = shards} ->
         [
           {shards |> Enum.map(& &1.in_use_connections) |> Enum.sum(),
-           %{
+           Map.merge(server_attributes(pool), %{
              HTTPAttributes.http_connection_state() => :active,
-             ServerAttributes.server_address() => pool.host,
-             ServerAttributes.server_port() => pool.port,
              URLAttributes.url_scheme() => pool.scheme
-           }}
+           })}
         ]
 
       {_pool, _http2_shards} ->
@@ -51,8 +49,13 @@ defmodule OpentelemetryFinch.PoolMetrics do
     end)
   end
 
-  @doc false
-  def supported_finch? do
+  defp server_attributes(%{host: {:local, path}}),
+    do: %{ServerAttributes.server_address() => path}
+
+  defp server_attributes(%{host: host, port: port}),
+    do: %{ServerAttributes.server_address() => host, ServerAttributes.server_port() => port}
+
+  defp supported_finch? do
     Code.ensure_loaded?(Finch.Pool) and function_exported?(Finch.Pool, :new, 2)
   end
 

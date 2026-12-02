@@ -64,18 +64,21 @@ defmodule OpentelemetryFinch.MixProject do
       {:otel_http, "~> 0.2"},
       {:nimble_options, "~> 1.1"},
       {:ex_doc, "== 0.40.5", only: [:dev], runtime: false},
-      {:finch, finch_requirement(), optional: true},
+      {:finch, finch_requirement(Mix.env()), optional: true},
       {:dialyxir, "== 1.4.9", only: [:dev, :test], runtime: false},
       {:bypass, "== 2.1.0", only: :test},
       {:req, "== 0.7.5", only: :test}
     ]
   end
 
-  # FINCH_VERSION pins the finch the dev/test suite runs against; mix.lock pins it otherwise.
-  defp finch_requirement do
+  # FINCH_VERSION pins the finch the test suite runs against; mix.lock pins it otherwise. Hex builds the
+  # package from the dev deps, so the pin stays out of dev to keep the published requirement.
+  defp finch_requirement(:test) do
     case System.get_env("FINCH_VERSION", "locked") do
       "locked" -> ">= 0.15.0"
       version -> "== #{version}"
     end
   end
+
+  defp finch_requirement(_env), do: ">= 0.15.0"
 end

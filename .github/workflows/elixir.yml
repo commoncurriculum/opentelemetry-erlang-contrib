@@ -254,6 +254,7 @@ jobs:
     env:
       app: "opentelemetry_finch"
       FINCH_VERSION: ${{ matrix.finch_version }}
+      MIX_ENV: test
     defaults:
       run:
         working-directory: instrumentation/${{ env.app }}

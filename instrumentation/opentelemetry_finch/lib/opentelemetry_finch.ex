@@ -155,7 +155,8 @@ defmodule OpentelemetryFinch do
                     doc: """
                     Reports the semconv `http.client.open_connections` metric with
                     `http.connection.state` `active`: connections checked out of each HTTP/1 pool,
-                    by `server.address`, `server.port` and `url.scheme`. The pools must be started
+                    by `server.address`, `server.port` and `url.scheme`. A Unix socket pool reports its
+                    socket path as `server.address`, without `server.port`. The pools must be started
                     with `start_pool_metrics?: true`. HTTP/2 pools are not reported. Requires
                     finch 0.22 or later: on older versions `setup/1` raises `ArgumentError`.
                     """
