@@ -10,7 +10,9 @@ start_link() ->
 init([]) ->
     {ok, {#{strategy => one_for_one},
           [#{id => opentelemetry_beam_scheduler,
-             start => {opentelemetry_beam_scheduler, start_link, []}}
+             start => {opentelemetry_beam_scheduler, start_link, []}},
+           #{id => opentelemetry_beam_msacc,
+             start => {opentelemetry_beam_msacc, start_link, []}}
            | system_monitor_child(opentelemetry_beam_system_monitor:options())]}}.
 
 system_monitor_child([]) ->

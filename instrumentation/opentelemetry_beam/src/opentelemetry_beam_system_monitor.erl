@@ -34,8 +34,23 @@ option(Key) ->
           when is_integer(Disable), is_integer(Enable), Disable >= 0, Enable > Disable ->
             [{long_message_queue, {Disable, Enable}}];
         {max_heap_size_bytes, {ok, Bytes}} when is_integer(Bytes), Bytes > 0 ->
-            [{max_heap_size, Bytes div erlang:system_info(wordsize)} || supports_shared_binaries()];
+            max_heap_size_option(Bytes);
         _ ->
+            []
+    end.
+
+%% The VM rejects a maximum heap size below its minimum heap size or too large for a small integer.
+max_heap_size_option(Bytes) ->
+    WordSize = erlang:system_info(wordsize),
+    Words = Bytes div WordSize,
+    {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
+    MaxWords = (1 bsl (WordSize * 8 - 5)) - 1,
+    case Words >= MinWords andalso Words =< MaxWords of
+        true ->
+            [{max_heap_size, Words} || supports_shared_binaries()];
+        false ->
+            ?LOG_WARNING("opentelemetry_beam ignores max_heap_size_bytes ~b: the VM takes ~b to ~b bytes",
+                         [Bytes, MinWords * WordSize, MaxWords * WordSize]),
             []
     end.
 
@@ -79,18 +94,10 @@ install_system_monitor(Options) ->
 %% killed predecessor would make adding ours fail.
 install_max_heap_size([{max_heap_size, Words}]) ->
     _ = logger:remove_primary_filter(?FILTER),
-    try erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
-                                            include_shared_binaries => true}) of
-        Previous ->
-            _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, {self(), Words}}),
-            Previous
-    catch
-        error:badarg ->
-            ?LOG_WARNING("opentelemetry_beam ignores max_heap_size_bytes ~b: the VM rejects a "
-                         "maximum heap size below its minimum heap size",
-                         [Words * erlang:system_info(wordsize)]),
-            undefined
-    end;
+    Previous = erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
+                                                   include_shared_binaries => true}),
+    _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, {self(), Words}}),
+    Previous;
 install_max_heap_size([]) ->
     undefined.
 

@@ -280,7 +280,12 @@ setup(Meter, Opts) ->
 
     otel_meter:create_observable_gauge(
       Meter, 'beam.cpu.scheduler.utilization',
-      fun(_) -> opentelemetry_beam_scheduler:utilization() end, [],
+      fun(_) ->
+              case opentelemetry_beam_scheduler:utilization() of
+                  undefined -> [];
+                  Utilization -> [{Utilization, #{}}]
+              end
+      end, [],
       #{description => <<"Share of time the normal and dirty CPU schedulers spent "
                          "working since the previous observation.">>,
         unit => '1'}),
@@ -290,7 +295,7 @@ setup(Meter, Opts) ->
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
     case msacc:available() of
         true ->
-            _ = erlang:system_flag(microstate_accounting, true),
+            ok = opentelemetry_beam_msacc:start(),
             Instruments =
                 [otel_meter:create_observable_counter(
                    Meter, 'beam.cpu.async.time',
@@ -472,18 +477,13 @@ vm_memory_gauges(_) ->
 
 vm_msacc_counters(_) ->
     SecondAsPerfCounter = erlang:convert_time_unit(1, second, perf_counter),
-    Data = erlang:statistics(microstate_accounting),
-
-    lists:foldl(
-      fun (#{type := Type, id := Id, counters := Counters}, M0) ->
-              MetricName = binary_to_existing_atom(
-                             <<"beam.cpu.", (atom_to_binary(Type))/binary, ".time">>),
-              Values =
-                  maps:fold(
-                    fun(Counter, Value, M1) ->
-                            Attrs = #{'beam.cpu.logical_number' => Id,
-                                      'beam.cpu.work' => Counter},
-                            [{Value / SecondAsPerfCounter, Attrs} | M1]
-                    end, [], Counters),
-              [{MetricName, Values} | M0]
-      end, [], Data).
+    ByMetric =
+        maps:fold(
+          fun({Type, Id, Counter}, Value, Acc) ->
+                  MetricName = binary_to_existing_atom(
+                                 <<"beam.cpu.", (atom_to_binary(Type))/binary, ".time">>),
+                  Point = {Value / SecondAsPerfCounter,
+                           #{'beam.cpu.logical_number' => Id, 'beam.cpu.work' => Counter}},
+                  maps:update_with(MetricName, fun(Points) -> [Point | Points] end, [Point], Acc)
+          end, #{}, opentelemetry_beam_msacc:counters()),
+    maps:to_list(ByMetric).

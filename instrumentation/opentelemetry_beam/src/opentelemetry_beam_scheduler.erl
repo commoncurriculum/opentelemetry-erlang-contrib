@@ -9,12 +9,12 @@ start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 %% Share of time the normal and dirty CPU schedulers were busy since the previous call.
-%% No observation while the server is down, e.g. while it restarts.
+%% undefined while the server is down, e.g. while it restarts.
 utilization() ->
     try
-        [{gen_server:call(?MODULE, utilization), #{}}]
+        gen_server:call(?MODULE, utilization)
     catch
-        exit:_ -> []
+        exit:_ -> undefined
     end.
 
 %% scheduler_wall_time stays on only while the process that turned it on is alive.

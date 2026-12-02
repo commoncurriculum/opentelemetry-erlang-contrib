@@ -12,6 +12,7 @@
 * `beam.cpu.scheduler.utilization`: share of time the normal and dirty CPU schedulers were busy
   since the previous observation. The application supervises the process that keeps
   `scheduler_wall_time` on and holds the previous sample.
+* Depends on `runtime_tools`, which provides the `scheduler` and `msacc` modules.
 * Memory attributes use `beam.memory.type` (`system`, `processes`, `atom`, `binary`, `code`,
   `ets`, `other`) and `beam.memory.state` (`used`, `free`) instead of the bare `kind` and
   `usage` keys.

@@ -60,6 +60,9 @@ opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
 ...
 ```
 
+Each collection turns microstate accounting back on if something turned it off or reset it
+(`msacc:start/1` does both), and the `beam.cpu.*.time` counters only count up.
+
 `beam.cpu.time`, the CPU time of every thread in the runtime system (`erlang:statistics(runtime)`), is opt-in too:
 
 ```erlang
