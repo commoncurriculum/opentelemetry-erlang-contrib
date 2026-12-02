@@ -21,6 +21,10 @@
   non-ASCII bytes, and numbers with `_`, `0b`, `0o` or `0x` (such as `0x1e--'`) no longer expose
   a literal, and a statement that is not valid UTF-8 no longer loses its attributes. Postgres
   `E'a\nb'`, `B'…'`, `X'…'` and `U&'…'` are now a single `?`, and ClickHouse `t.1` is `t.?`.
+  A ClickHouse `INSERT`'s data after `VALUES` or `FORMAT <name>`, which the format's reader reads
+  rather than `Lexer.cpp`, is one `?` and is left out of the summary; `INSERT INTO FUNCTION f(…)`
+  names `f`. A Postgres escape string with a backslash right after a byte of 0x80 or above, which
+  in a client encoding such as SJIS may be half of a character, hides the rest of the statement.
 
 * `otel_db_client` parents a query on the nearest of `$callers` with a context, not only the first.
   A process that only relays work, such as the server Cachex 4.1 runs a fetch fallback under, no

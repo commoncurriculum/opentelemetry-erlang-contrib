@@ -111,6 +111,38 @@ defmodule OtelDbQueryTextTest do
     end
   end
 
+  test "a ClickHouse INSERT's data after VALUES or FORMAT is hidden, as its format reader reads it" do
+    for {sql, text, summary, collection} <- [
+          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t", "t"},
+          {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
+           "t"},
+          {~s|INSERT INTO t SETTINGS async_insert = 0 FORMAT JSONEachRow {"a":"hunter2","b":"x"}|,
+           "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t", "t"},
+          {~s|INSERT INTO t (a, b) format CSV "hunter2",x|, "INSERT INTO t (a, b) format CSV ?",
+           "INSERT t", "t"},
+          {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?", "INSERT t",
+           "t"},
+          {"INSERT INTO t SELECT * FROM input('a String, b String') FORMAT TSV\nhunter2\tx\n",
+           "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input", nil},
+          {"EXPLAIN AST INSERT INTO t FORMAT TSV\nhunter2\tx\n",
+           "EXPLAIN AST INSERT INTO t FORMAT TSV\n?", "INSERT t", "t"}
+        ] do
+      assert outputs(sql, :clickhouse) == [text, summary, collection]
+    end
+  end
+
+  test "a ClickHouse INSERT INTO FUNCTION names the table function" do
+    assert outputs("INSERT INTO FUNCTION null('a String') VALUES ('hunter2')", :clickhouse) ==
+             ["INSERT INTO FUNCTION null(?) VALUES ?", "INSERT null", "null"]
+
+    assert outputs(
+             "INSERT INTO TABLE FUNCTION null('a String, b String') FORMAT TSV\nfrom\thunter2\n",
+             :clickhouse
+           ) == ["INSERT INTO TABLE FUNCTION null(?) FORMAT TSV\n?", "INSERT null", "null"]
+
+    assert summary("INSERT INTO function (a) VALUES (1)") == {"INSERT function", ["function"]}
+  end
+
   test "ClickHouse statements are split as Lexer.cpp splits them" do
     for {sql, text} <- [
           {"SELECT $a$it's$a$, $$x$$, $a, $1, $", "SELECT ?, ?, $a, $1, $"},
@@ -149,6 +181,20 @@ defmodule OtelDbQueryTextTest do
 
     assert obfuscated("SELECT 'C:\\\\', 'a\\b' AND password = 'hunter2'") ==
              "SELECT ?, ? AND password = ?"
+  end
+
+  test "a backslash byte that may end a client-encoded character, as in SJIS, hides the rest" do
+    for {sql, text} <- [
+          {<<"SELECT length(E'", 0x83, 0x5C, "') AS a, 'hunter2' AS b, 'x' AS c">>,
+           "SELECT length(?"},
+          {<<"SELECT '", 0x83, 0x5C, 0x5C, "' AS a, hunter2 --'">>, "SELECT ?"}
+        ] do
+      assert {%{"db.query.summary": "SELECT"}, %{"db.query.text": ^text}} =
+               :otel_db_query_text.attributes(sql, nil, :obfuscated, :postgresql)
+    end
+
+    assert obfuscated("SELECT E'caf\u00e9\\n', 'hunter2'") == "SELECT ?"
+    assert obfuscated("SELECT E'\\n\u00e9', 'hunter2'") == "SELECT ?, ?"
   end
 
   test "text the lexer does not recognise hides the rest of the statement" do
@@ -265,12 +311,6 @@ defmodule OtelDbQueryTextTest do
 
     assert :otel_db_query_text.attributes("VALUES (1)", nil, :plain, :postgresql) ==
              {%{}, %{"db.query.text": "VALUES (1)"}}
-  end
-
-  test "a string ending in a backslash does not expose the literal after it" do
-    text = obfuscated("SELECT * FROM f WHERE path = 'C:\\' AND password = 'hunter2'")
-
-    refute text =~ "hunter2"
   end
 
   test "a statement that is not valid UTF-8 still gets its attributes" do
