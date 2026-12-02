@@ -253,14 +253,21 @@ jobs:
     if: (contains(github.event.pull_request.labels.*.name, 'elixir') && contains(github.event.pull_request.labels.*.name, 'opentelemetry_finch'))
     env:
       app: "opentelemetry_finch"
+      FINCH_VERSION: ${{ matrix.finch_version }}
     defaults:
       run:
         working-directory: instrumentation/${{ env.app }}
     runs-on: ubuntu-26.04
-    name: Opentelemetry Finch test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }})
+    name: Opentelemetry Finch test on Elixir ${{ matrix.elixir_version }} (OTP ${{ matrix.otp_version }}, Finch ${{ matrix.finch_version }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.test-matrix.outputs.matrix) }}
+      matrix:
+        otp_version: ${{ fromJson(needs.test-matrix.outputs.matrix).otp_version }}
+        elixir_version: ${{ fromJson(needs.test-matrix.outputs.matrix).elixir_version }}
+        rebar3_version: ${{ fromJson(needs.test-matrix.outputs.matrix).rebar3_version }}
+        finch_version: ["locked", "0.21.0"]
+        include: ${{ fromJson(needs.test-matrix.outputs.matrix).include }}
+        exclude: ${{ fromJson(needs.test-matrix.outputs.matrix).exclude }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -277,7 +284,7 @@ jobs:
           path: |
             ~/deps
             ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-finch-${{ matrix.finch_version }}-${{ hashFiles('**/mix.lock') }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get

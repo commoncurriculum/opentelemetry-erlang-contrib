@@ -16,7 +16,7 @@ defmodule OpentelemetryFinch.PoolMetricsUnsupportedFinchTest do
 
     assert_raise ArgumentError,
                  "OpentelemetryFinch pool_metrics requires finch 0.22 or later. " <>
-                   "Upgrade finch or remove the pool_metrics option.",
+                   "Depend on finch 0.22 or later, or remove the pool_metrics option.",
                  fn ->
                    OpentelemetryFinch.setup(pool_metrics: [name: MetricsFinch, pools: [:default]])
                  end
