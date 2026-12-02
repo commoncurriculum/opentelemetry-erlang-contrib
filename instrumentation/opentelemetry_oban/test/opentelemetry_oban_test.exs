@@ -4,7 +4,6 @@ defmodule OpentelemetryObanTest do
   doctest OpentelemetryOban
 
   require OpenTelemetry.Tracer
-  require OpenTelemetry.Span
   require Record
 
   for {name, spec} <- Record.extract_all(from_lib: "opentelemetry/include/otel_span.hrl") do
@@ -16,14 +15,7 @@ defmodule OpentelemetryObanTest do
   end
 
   setup do
-    :application.stop(:opentelemetry)
-    :application.set_env(:opentelemetry, :tracer, :otel_tracer_default)
-
-    :application.set_env(:opentelemetry, :processors, [
-      {:otel_batch_processor, %{scheduled_delay_ms: 1, exporter: {:otel_exporter_pid, self()}}}
-    ])
-
-    :application.start(:opentelemetry)
+    TestHelpers.export_spans_to_self()
 
     TestHelpers.remove_oban_handlers()
     OpentelemetryOban.setup()
@@ -468,15 +460,7 @@ defmodule OpentelemetryObanTest do
     assert %{"error.type": "Ecto.InvalidChangesetError"} =
              :otel_attributes.map(send_attributes)
 
-    [
-      event(
-        name: :exception,
-        attributes: event_attributes
-      )
-    ] = :otel_events.list(events)
-
-    assert [:"exception.message", :"exception.stacktrace", :"exception.type"] ==
-             Enum.sort(Map.keys(:otel_attributes.map(event_attributes)))
+    assert [] == :otel_events.list(events)
 
     refute_received {:span, span(name: "process TestJob")}
   end
@@ -537,6 +521,92 @@ defmodule OpentelemetryObanTest do
     assert send_trace_id != first_process_trace_id
     assert send_trace_id != second_process_trace_id
     assert first_process_trace_id != second_process_trace_id
+  end
+
+  test "a job whose meta is nil is inserted with trace context on every wrapper path" do
+    job = fn -> TestJob.new(%{}, meta: nil) end
+    stream = Stream.map(1..2, fn _ -> job.() end)
+
+    assert {:ok, inserted} = OpentelemetryOban.insert(job.())
+    assert %Oban.Job{} = inserted! = OpentelemetryOban.insert!(job.())
+    assert [_, _] = listed = OpentelemetryOban.insert_all([job.(), job.()])
+    assert [_, _] = streamed = OpentelemetryOban.insert_all(stream)
+
+    for %Oban.Job{meta: meta} <- [inserted, inserted! | listed ++ streamed] do
+      assert [{"traceparent", traceparent}] = Map.to_list(meta)
+      assert is_binary(traceparent)
+    end
+
+    for _span <- 1..4, do: assert_receive({:span, span(name: "send TestJob")})
+  end
+
+  test "a job whose meta is not a map is passed to Oban as it is" do
+    changeset = Ecto.Changeset.force_change(TestJob.new(%{}), :meta, [:not, :a, :map])
+
+    raised = fn insert ->
+      try do
+        insert.(changeset)
+      rescue
+        exception -> {exception.__struct__, Exception.message(exception)}
+      end
+    end
+
+    assert {Ecto.ChangeError, _message} = wrapped = raised.(&OpentelemetryOban.insert/1)
+    assert wrapped == raised.(&Oban.insert/1)
+  end
+
+  test "the wrapper's trace context in meta keeps unique jobs on :meta from conflicting unless keys narrow it" do
+    insert = fn args, meta, unique ->
+      {:ok, job} = OpentelemetryOban.insert(TestJob.new(args, meta: meta, unique: unique))
+      job.conflict?
+    end
+
+    on_meta = [period: 60, fields: [:args, :worker, :meta]]
+    assert [false, false] = for(_ <- 1..2, do: insert.(%{"id" => 1}, %{}, on_meta))
+
+    on_args_key = Keyword.put(on_meta, :keys, [:id])
+    assert [false, false] = for(_ <- 1..2, do: insert.(%{"id" => 2}, %{}, on_args_key))
+
+    on_meta_key = Keyword.put(on_meta, :keys, [:id, :slug])
+
+    assert [false, true] =
+             for(_ <- 1..2, do: insert.(%{"id" => 3}, %{"slug" => "a"}, on_meta_key))
+  end
+
+  test "OpentelemetryOban.insert/2 and insert!/2 take a changeset and options, as Oban's do" do
+    OpenTelemetry.Tracer.with_span "caller" do
+      assert {:ok, %Oban.Job{} = job} = OpentelemetryOban.insert(TestJob.new(%{}), timeout: 5_000)
+      assert %Oban.Job{} = job! = OpentelemetryOban.insert!(TestJob.new(%{}), timeout: 5_000)
+      assert is_binary(job.meta["traceparent"])
+      assert is_binary(job!.meta["traceparent"])
+    end
+
+    assert_receive {:span, span(name: "send TestJob")}
+    assert_receive {:span, span(name: "send TestJob")}
+  end
+
+  test "OpentelemetryOban.insert_all/1 inserts a stream, evaluating it once, with trace context" do
+    test_pid = self()
+
+    stream =
+      Stream.map(1..2, fn _ ->
+        send(test_pid, :evaluated)
+        TestJob.new(%{})
+      end)
+
+    jobs =
+      OpenTelemetry.Tracer.with_span "caller" do
+        OpentelemetryOban.insert_all(stream)
+      end
+
+    assert [%Oban.Job{}, %Oban.Job{}] = jobs
+    assert Enum.all?(jobs, &is_binary(&1.meta["traceparent"]))
+    assert_received :evaluated
+    assert_received :evaluated
+    refute_received :evaluated
+
+    assert_receive {:span, span(name: "send TestJob", attributes: attributes)}
+    assert %{"messaging.batch.message_count": 2} = :otel_attributes.map(attributes)
   end
 
   test "works with Oban.Testing.perform_job helper function" do

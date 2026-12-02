@@ -48,9 +48,11 @@ defmodule OpentelemetryOban.QueueMetricsTest do
   end
 
   test "reports job counts by queue and state, and how long each queue's oldest available job has waited" do
-    Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :alpha, scheduled_at: ago(30)))
+    alpha_at = ago(30)
+    gamma_at = ago(10)
+    Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :alpha, scheduled_at: alpha_at))
     Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :alpha))
-    Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :gamma, scheduled_at: ago(10)))
+    Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :gamma, scheduled_at: gamma_at))
     Oban.insert!(MetricsOban, TestJob.new(%{}, queue: :gamma, schedule_in: 3600))
 
     expected = %{
@@ -59,15 +61,15 @@ defmodule OpentelemetryOban.QueueMetricsTest do
       {"gamma", :scheduled} => 1
     }
 
-    {counts, lags} = await_job_counts(expected)
+    {counts, lags, observed} = await_job_counts(expected)
     assert counts == expected
 
     assert Map.keys(lags) == ["alpha", "beta", "gamma"]
     assert {alpha, true} = lags["alpha"]
-    assert alpha >= 30 and alpha < 40
+    assert_waited(alpha, alpha_at, observed)
     assert lags["beta"] == {0, true}
     assert {gamma, false} = lags["gamma"]
-    assert gamma >= 10 and gamma < 20
+    assert_waited(gamma, gamma_at, observed)
   end
 
   test "a resumed queue's lag is no longer marked paused" do
@@ -88,50 +90,57 @@ defmodule OpentelemetryOban.QueueMetricsTest do
 
     :otel_meter_server.force_flush()
 
-    assert_receive {:otel_metric, metric(name: :"oban.job.count", data: sum(datapoints: []))},
-                   1_000
+    assert_received {:otel_metric, metric(name: :"oban.job.count", data: sum(datapoints: []))}
 
-    assert_receive {:otel_metric, metric(name: :"oban.queue.lag", data: gauge(datapoints: []))},
-                   1_000
+    assert_received {:otel_metric, metric(name: :"oban.queue.lag", data: gauge(datapoints: []))}
   end
 
   defp ago(seconds), do: DateTime.add(DateTime.utc_now(), -seconds)
 
+  # The lag is measured when the reader collects, somewhere between the two observed instants.
+  defp assert_waited(lag, scheduled_at, {from, to}) do
+    assert lag >= DateTime.diff(from, scheduled_at, :millisecond) / 1000
+    assert lag <= DateTime.diff(to, scheduled_at, :millisecond) / 1000
+  end
+
   # Oban.Met counts on its own interval, and jobs inserted with a past scheduled_at stay
   # scheduled until Oban stages them.
-  defp await_job_counts(expected, attempts \\ 50) do
-    {counts, lags} = collect()
+  defp await_job_counts(expected, deadline \\ deadline()) do
+    {counts, _lags, _observed} = collected = collect()
 
-    if counts == expected or attempts == 0 do
-      {counts, lags}
+    if counts == expected or past?(deadline) do
+      collected
     else
       Process.sleep(100)
-      await_job_counts(expected, attempts - 1)
+      await_job_counts(expected, deadline)
     end
   end
 
   # Resuming a queue reaches its producer through the notifier.
-  defp await_lags(done?, attempts \\ 50) do
-    {_counts, lags} = collect()
+  defp await_lags(done?, deadline \\ deadline()) do
+    {_counts, lags, _observed} = collect()
 
-    if done?.(lags) or attempts == 0 do
+    if done?.(lags) or past?(deadline) do
       lags
     else
       Process.sleep(100)
-      await_lags(done?, attempts - 1)
+      await_lags(done?, deadline)
     end
   end
 
+  defp deadline, do: System.monotonic_time(:millisecond) + 15_000
+  defp past?(deadline), do: System.monotonic_time(:millisecond) > deadline
+
   defp collect do
+    from = DateTime.utc_now()
     :otel_meter_server.force_flush()
+    to = DateTime.utc_now()
 
-    assert_receive {:otel_metric,
-                    metric(name: :"oban.job.count", data: sum(datapoints: count_points))},
-                   1_000
+    assert_received {:otel_metric,
+                     metric(name: :"oban.job.count", data: sum(datapoints: count_points))}
 
-    assert_receive {:otel_metric,
-                    metric(name: :"oban.queue.lag", data: gauge(datapoints: lag_points))},
-                   1_000
+    assert_received {:otel_metric,
+                     metric(name: :"oban.queue.lag", data: gauge(datapoints: lag_points))}
 
     counts =
       count_points
@@ -152,6 +161,6 @@ defmodule OpentelemetryOban.QueueMetricsTest do
          {datapoint(point, :value), attributes[:"oban.queue.paused"]}}
       end)
 
-    {counts, lags}
+    {counts, lags, {from, to}}
   end
 end

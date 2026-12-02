@@ -10,6 +10,29 @@
   batch is `send <worker>` when every job has the same worker, and `send` otherwise.
 * Plugin spans are `internal` and carry `messaging.system.name: oban`, like the engine, notifier and
   peer spans, so every span of Oban's own machinery shares one kind and system.
+* Spans use `messaging.system.name` instead of `messaging.system`, which semantic conventions
+  deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
+* `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
+  `send` and `process` spans. It was an integer.
+* `send` spans record a failed insert the same way through the wrappers and `insert: []`: error
+  status and `error.type`, which is `Ecto.InvalidChangesetError` for an invalid changeset,
+  `_OTHER` for any other rejection, or the module of a raised exception, which also gets an
+  exception event.
+* `OpentelemetryOban.insert!` raises after its span ends, as `Oban.insert!` does, so a rejected
+  insert records no exception event.
+* `OpentelemetryOban.insert_all` names its span and sets `messaging.batch.message_count` from the
+  jobs inserted.
+* The wrappers take what Oban's functions take: `insert/2` and `insert!/2` take
+  `(changeset, opts)`, and `insert_all` takes streams, functions and `%{changesets: ...}`. A stream
+  is evaluated once, by Oban.
+* Emit plugin module names in their short form, without the BEAM-internal
+  `Elixir.` prefix. Both the `oban.plugin` attribute and the plugin span name
+  carried the module in a form the exporter renders as `"Elixir.Oban.Plugins.Cron"`.
+  The [Configuration Options](../../docs/reference/configuration-options.md)
+  reference requires the short form, and Oban itself already stores `worker` that
+  way, so the attribute is now `"Oban.Plugins.Cron"` and the span name is now
+  `"Oban.Plugins.Cron process"`. Consumers filtering on the prefixed attribute or
+  grouping on the prefixed span name must be updated.
 
 ### Added
 
@@ -20,8 +43,8 @@
   with `messaging.batch.message_count` for `insert_all`), from Oban's
   `[:oban, :engine, :insert_job | :insert_all_jobs]` telemetry. With Oban Pro loaded, a global worker
   hook writes the trace context into each job's meta, so jobs link to the trace that enqueued them
-  without the `OpentelemetryOban.insert` wrapper. Adds a dependency on
-  `opentelemetry_process_propagator`.
+  without the `OpentelemetryOban.insert` wrapper. Needs Oban 2.17 or later: on older versions
+  `setup/1` raises `ArgumentError`. Adds a dependency on `opentelemetry_process_propagator`.
 * Trace Oban's engine, notifier and peer work (`oban.engine.fetch_jobs`, `oban.engine.complete_job`,
   `oban.peer.election`, ...) as internal spans, so the queries Oban makes have a parent span instead
   of each starting its own trace. Off by default, since Oban polls every queue on every node; turn it on with `internal: []`.
@@ -38,15 +61,30 @@
   instance's leader reports. A failed read reports nothing for that export instead of crashing
   the metric reader. Needs the optional `:oban_met` dependency.
 
-### Changed
+### Known limitations
 
-* Spans use `messaging.system.name` instead of `messaging.system`, which semantic conventions
-  deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
-* `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
-  `send` and `process` spans. It was an integer.
+* The wrappers and the `insert: []` Oban Pro hook write `traceparent` into each job's `meta`, so a
+  unique job with `:meta` in `unique: [fields: ...]` never conflicts with an earlier traced insert.
+  Leave `:meta` out of `fields`, as Oban does by default, or narrow it with `keys`.
+* A job's `process` span links to a different span depending on how it was inserted: the `send`
+  span with the wrappers, but the span current when the job was built with `new/2` with the
+  `insert: []` Oban Pro hook, which runs before the insert. Without Oban Pro, `insert: []`
+  records `send` spans but propagates no trace context.
+* A rejected insert is classified from the changeset passed in, since Oban's insert telemetry
+  doesn't carry the one it returns: a valid changeset the database rejects, such as on a check
+  constraint, is `_OTHER`.
+* An insert that fails before Oban's engine runs, such as one naming an Oban instance that isn't
+  running, gets a `send` span only through the wrappers. `Ecto.Multi` inserts get one only
+  through `insert: []`.
 
 ### Fixed
 
+* The `insert: []` handler never raises, so `:telemetry` never detaches it: a span it can't name
+  or record is logged as a warning, and the insert goes on as it would without the handler.
+* The wrappers return or raise exactly what `Oban` does, such as for a job whose `meta` is `nil`
+  or whose worker isn't a string, and log a failure to record their span as a warning.
+* A job id that isn't an integer no longer raises from `send` or `process` spans; a string id is
+  recorded as `messaging.message.id`.
 * Stop crashing and detaching the job handler for jobs run with `testing: :inline`.
   Such jobs are never persisted, so their `inserted_at`, `scheduled_at` and
   `attempted_at` timestamps are `nil`; the matching `oban.job.*_at` attributes
@@ -97,17 +135,6 @@
   `OpentelemetryOban.JobHandler`. It matched on `:error`, an undocumented alias
   that Oban emits alongside `:reason`, so the handler would stop matching and
   crash if Oban ever dropped it.
-
-### Changed
-
-* Emit plugin module names in their short form, without the BEAM-internal
-  `Elixir.` prefix. Both the `oban.plugin` attribute and the plugin span name
-  carried the module in a form the exporter renders as `"Elixir.Oban.Plugins.Cron"`.
-  The [Configuration Options](../../docs/reference/configuration-options.md)
-  reference requires the short form, and Oban itself already stores `worker` that
-  way, so the attribute is now `"Oban.Plugins.Cron"` and the span name is now
-  `"Oban.Plugins.Cron process"`. Consumers filtering on the prefixed attribute or
-  grouping on the prefixed span name must be updated.
 
 ## 1.1.1
 
