@@ -1,6 +1,6 @@
 -module(otel_db_lexer_pg).
 
--export([tokens/2]).
+-export([tokens/1]).
 
 -import(otel_db_lexer, [span/3, quoted/5, line_comment/2, block_comment/1, uppercase/1]).
 
@@ -23,9 +23,9 @@
 %% Splits a statement as scan.l does. Everything after a configuration parameter's name is hidden,
 %% wherever its SET is: gram.y takes a bare name there as the value, as in SET app.key = hunter2,
 %% SET ROLE postgres or ALTER ROLE r SET ROLE postgres.
--spec tokens(binary(), non_neg_integer()) -> [otel_db_lexer:token()].
-tokens(Sql, Limit) ->
-    otel_db_lexer:tokens(Sql, Limit, fun(Rest, _Pos, _State) -> token(Rest) end,
+-spec tokens(binary()) -> [otel_db_lexer:token()].
+tokens(Sql) ->
+    otel_db_lexer:tokens(Sql, fun(Rest, _Pos, _State) -> token(Rest) end,
                          fun statement/2, start).
 
 -spec statement(otel_db_lexer:token(), statement()) -> otel_db_lexer:step_result(statement()).

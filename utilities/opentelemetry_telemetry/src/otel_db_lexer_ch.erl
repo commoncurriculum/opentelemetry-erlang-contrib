@@ -1,6 +1,6 @@
 -module(otel_db_lexer_ch).
 
--export([tokens/2]).
+-export([tokens/1]).
 
 -import(otel_db_lexer, [span/3, quoted/5, line_comment/2, block_comment/1, uppercase/1]).
 
@@ -31,10 +31,10 @@
 
 %% Splits a statement as Lexer.cpp does, up to where an INSERT's data starts, which
 %% ParserInsertQuery hands to the format's reader instead.
--spec tokens(binary(), non_neg_integer()) -> [otel_db_lexer:token()].
-tokens(Sql, Limit) ->
+-spec tokens(binary()) -> [otel_db_lexer:token()].
+tokens(Sql) ->
     Heredocs = heredocs(Sql),
-    otel_db_lexer:tokens(Sql, Limit,
+    otel_db_lexer:tokens(Sql,
                          fun(Rest, Pos, {Previous, _Insert, _Call}) ->
                                  token(Rest, Pos, Previous, Heredocs)
                          end,

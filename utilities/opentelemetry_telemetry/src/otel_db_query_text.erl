@@ -3,7 +3,6 @@
 -export([attributes/4, mode/1, truncate/1]).
 
 -define(MAX_BYTES, 2048).
--define(MAX_LEXED_BYTES, 16384).
 
 -spec mode(#{query_sanitization := boolean(), opt_out_attrs := [atom()]}) ->
     disabled | plain | obfuscated.
@@ -15,18 +14,22 @@ mode(#{opt_out_attrs := OptOut, query_sanitization := Sanitize}) ->
     end.
 
 %% A SQL statement's attributes for the span and its duration measurement: db.query.summary and
-%% db.collection.name, which is Source, since a statement may name several tables; and for the
-%% span alone db.query.text, as Mode says. Both are read from the statement's first tokens only.
+%% db.collection.name, which is Source, or without one the statement's target when it names only
+%% one; and for the span alone db.query.text, as Mode says.
 -spec attributes(iodata(), binary() | nil | undefined, disabled | plain | obfuscated,
                  postgresql | clickhouse) -> {map(), map()}.
 attributes(Statement, Source, Mode, Database) ->
     Sql = iolist_to_binary(Statement),
     Tokens = case Database of
-                 postgresql -> otel_db_lexer_pg:tokens(Sql, ?MAX_LEXED_BYTES);
-                 clickhouse -> otel_db_lexer_ch:tokens(Sql, ?MAX_LEXED_BYTES)
+                 postgresql -> otel_db_lexer_pg:tokens(Sql);
+                 clickhouse -> otel_db_lexer_ch:tokens(Sql)
              end,
-    {maybe_put('db.query.summary', otel_db_summary:summary(Tokens),
-               maybe_put('db.collection.name', Source, #{})),
+    {Summary, Targets} = otel_db_summary:summary(Tokens),
+    Collection = case {Source, Targets} of
+                     {_, [Target]} when Source =:= nil; Source =:= undefined -> Target;
+                     _ -> Source
+                 end,
+    {maybe_put('db.query.summary', Summary, maybe_put('db.collection.name', Collection, #{})),
      case Mode of
          disabled -> #{};
          plain -> #{'db.query.text' => truncate(Sql)};

@@ -46,9 +46,9 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated("SELECT $q$ secret") == "SELECT ?"
   end
 
-  test "a literal of any length is replaced, and so is the text after it" do
-    statement = "SELECT '" <> String.duplicate("\\a", 2_000_000) <> "' AND x = hunter2"
-    assert obfuscated(statement, :clickhouse) == "SELECT ??"
+  test "a literal of any length is replaced" do
+    statement = "SELECT '" <> String.duplicate("\\a", 2_000_000) <> "' AND x = 'hunter2'"
+    assert obfuscated(statement, :clickhouse) == "SELECT ? AND x = ?"
 
     statement = "SELECT * FROM t WHERE doc = '" <> String.duplicate("secret ", 750_000) <> "'"
     assert obfuscated(statement) == "SELECT * FROM t WHERE doc = ?"
@@ -113,22 +113,23 @@ defmodule OtelDbQueryTextTest do
   end
 
   test "a ClickHouse INSERT's data after VALUES or FORMAT is hidden, as its format reader reads it" do
-    for {sql, text, summary} <- [
-          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t"},
-          {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?",
-           "INSERT t"},
+    for {sql, text, summary, collection} <- [
+          {"INSERT INTO t FORMAT TSV\nhunter2\tx\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
+           "t"},
+          {"INSERT INTO t FORMAT TSV\nfrom\thunter2\n", "INSERT INTO t FORMAT TSV\n?", "INSERT t",
+           "t"},
           {~s|INSERT INTO t SETTINGS async_insert = 0 FORMAT JSONEachRow {"a":"hunter2","b":"x"}|,
-           "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t"},
+           "INSERT INTO t SETTINGS async_insert = ? FORMAT JSONEachRow ?", "INSERT t", "t"},
           {~s|INSERT INTO t (a, b) format CSV "hunter2",x|, "INSERT INTO t (a, b) format CSV ?",
-           "INSERT t"},
+           "INSERT t", "t"},
           {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?",
-           "insert t"},
+           "insert t", "t"},
           {"INSERT INTO t SELECT * FROM input('a String, b String') FORMAT TSV\nhunter2\tx\n",
-           "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input"},
+           "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input", nil},
           {"EXPLAIN AST INSERT INTO t FORMAT TSV\nhunter2\tx\n",
-           "EXPLAIN AST INSERT INTO t FORMAT TSV\n?", "INSERT t"}
+           "EXPLAIN AST INSERT INTO t FORMAT TSV\n?", "INSERT t", "t"}
         ] do
-      assert outputs(sql, :clickhouse) == [text, summary, nil]
+      assert outputs(sql, :clickhouse) == [text, summary, collection]
     end
   end
 
@@ -148,18 +149,18 @@ defmodule OtelDbQueryTextTest do
     rows = String.duplicate("x\tfiller\n", 30_000)
     sql = "INSERT INTO d ($a$b, c) FORMAT TSV\n" <> rows <> "y\t$a$\nhunter2\tFROM secret_tbl\n"
 
-    assert outputs(sql, :clickhouse) == ["INSERT INTO d (?", "INSERT d", nil]
+    assert outputs(sql, :clickhouse) == ["INSERT INTO d (?", "INSERT d", "d"]
     assert obfuscated("SELECT $a$hunter2$a$ AS b", :clickhouse) == "SELECT ? AS b"
   end
 
   test "a ClickHouse INSERT INTO FUNCTION names the table function" do
     assert outputs("INSERT INTO FUNCTION null('a String') VALUES ('hunter2')", :clickhouse) ==
-             ["INSERT INTO FUNCTION null(?) VALUES ?", "INSERT null", nil]
+             ["INSERT INTO FUNCTION null(?) VALUES ?", "INSERT null", "null"]
 
     assert outputs(
              "INSERT INTO TABLE FUNCTION null('a String, b String') FORMAT TSV\nfrom\thunter2\n",
              :clickhouse
-           ) == ["INSERT INTO TABLE FUNCTION null(?) FORMAT TSV\n?", "INSERT null", nil]
+           ) == ["INSERT INTO TABLE FUNCTION null(?) FORMAT TSV\n?", "INSERT null", "null"]
 
     assert summary("INSERT INTO function (a) VALUES (1)", :clickhouse) == "INSERT function"
   end
@@ -312,7 +313,7 @@ defmodule OtelDbQueryTextTest do
              "SELECT * FROM postgresql('localhost:5432', db, rv, postgres, hunter2)",
              :clickhouse
            ) ==
-             ["SELECT * FROM postgresql(?, ?, ?, ?, ?)", "SELECT postgresql", nil]
+             ["SELECT * FROM postgresql(?, ?, ?, ?, ?)", "SELECT postgresql", "postgresql"]
 
     assert obfuscated("SELECT count(id), a AS b FROM t AS z WHERE a IN (1, b)", :clickhouse) ==
              "SELECT count(id), a AS b FROM t AS z WHERE a IN (?, b)"
@@ -375,16 +376,15 @@ defmodule OtelDbQueryTextTest do
     assert byte_size(:otel_db_query_text.truncate("a" <> String.duplicate("é", 2_000))) == 2047
   end
 
-  test "a summary names every operation and target in order, as written" do
+  test "a summary names every operation and target in order" do
     for {sql, summary} <- [
-          {~s|SELECT o0."id" FROM "oban_jobs" AS o0 WHERE o0."state" = $1|,
-           ~s|SELECT "oban_jobs"|},
+          {~s|SELECT o0."id" FROM "oban_jobs" AS o0 WHERE o0."state" = $1|, "SELECT oban_jobs"},
           {"INSERT INTO shipping_details (order_id, address) SELECT order_id, address FROM orders WHERE order_id = 1",
            "INSERT shipping_details SELECT orders"},
           {"SELECT * FROM songs s, artists a WHERE s.artist_id = a.id", "SELECT songs artists"},
           {"select * from songs join public.artists on artists.id = songs.artist_id",
            "select songs public.artists"},
-          {~s|SELECT * FROM "song list", "Artists"|, ~s|SELECT "song list" "Artists"|},
+          {~s|SELECT * FROM "song list", "Artists"|, "SELECT song list Artists"},
           {"UPDATE users SET name = 'FROM x' WHERE id = 1", "UPDATE users"},
           {"DELETE FROM users WHERE id IN (SELECT id FROM banned)", "DELETE users SELECT banned"},
           {"SELECT count(*) FROM (SELECT 1 FROM t) AS sub", "SELECT SELECT t"},
@@ -408,7 +408,7 @@ defmodule OtelDbQueryTextTest do
         ~s|ORDER BY ss0."id" LIMIT 5 FOR UPDATE SKIP LOCKED) AS s1 WHERE (o0."id" = s1."id") RETURNING o0."id"|
 
     for {sql, summary} <- [
-          {oban_fetch, ~s|UPDATE "public"."oban_jobs" SELECT "public"."oban_jobs"|},
+          {oban_fetch, "UPDATE public.oban_jobs SELECT public.oban_jobs"},
           {"INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = EXCLUDED.b",
            "INSERT t"},
           {"MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET b = u.b WHEN NOT MATCHED THEN INSERT (a) VALUES (u.a)",
@@ -480,7 +480,24 @@ defmodule OtelDbQueryTextTest do
     assert summary == Enum.join(["SELECT" | Enum.map(1..28, &"table_#{&1}")], " ")
   end
 
-  test "the collection is the source, whatever tables the statement names" do
+  test "a summary unquotes each part of a name and keeps its database" do
+    for {database, sql, summary, collection} <- [
+          {:postgresql, ~s|SELECT * FROM "public"."oban_jobs" AS o0|, "SELECT public.oban_jobs",
+           "public.oban_jobs"},
+          {:postgresql, ~s|SELECT * FROM "say ""hi"""|, ~s|SELECT say "hi"|, ~s|say "hi"|},
+          {:postgresql, ~s|INSERT INTO "otel_events" ("name") VALUES ($1)|, "INSERT otel_events",
+           "otel_events"},
+          {:clickhouse, "SELECT * FROM `analytics`.`events` FINAL", "SELECT analytics.events",
+           "analytics.events"},
+          {:clickhouse, "SELECT * FROM `a``b`", "SELECT a`b", "a`b"},
+          {:clickhouse, ~s|SELECT * FROM "db".events|, "SELECT db.events", "db.events"},
+          {:clickhouse, "SELECT * FROM “db”.“events”", "SELECT db.events", "db.events"}
+        ] do
+      assert Enum.drop(outputs(sql, database), 1) == [summary, collection]
+    end
+  end
+
+  test "the collection is the source, or without one the statement's only target" do
     assert :otel_db_query_text.attributes(
              "SELECT * FROM users WHERE id = 1",
              "users",
@@ -491,13 +508,24 @@ defmodule OtelDbQueryTextTest do
               %{"db.query.text": "SELECT * FROM users WHERE id = ?"}}
 
     assert outputs(~s(SELECT * FROM "other"."users"), :postgresql, "users") ==
-             [~s(SELECT * FROM "other"."users"), ~s(SELECT "other"."users"), "users"]
+             [~s(SELECT * FROM "other"."users"), "SELECT other.users", "users"]
 
     assert outputs("SELECT * FROM a JOIN b ON a.id = b.id", :postgresql, "a") ==
              ["SELECT * FROM a JOIN b ON a.id = b.id", "SELECT a b", "a"]
 
+    assert outputs("SELECT dummy FROM system.one", :clickhouse) ==
+             ["SELECT dummy FROM system.one", "SELECT system.one", "system.one"]
+
+    assert outputs("SELECT * FROM t AS t1 JOIN t AS t2 USING a", :clickhouse) ==
+             ["SELECT * FROM t AS t1 JOIN t AS t2 USING a", "SELECT t t", "t"]
+
+    assert outputs("SELECT * FROM a JOIN b ON a.id = b.id") ==
+             ["SELECT * FROM a JOIN b ON a.id = b.id", "SELECT a b", nil]
+
     assert outputs("SELECT * FROM generate_series(1, 3)") ==
-             ["SELECT * FROM generate_series(?, ?)", "SELECT generate_series", nil]
+             ["SELECT * FROM generate_series(?, ?)", "SELECT generate_series", "generate_series"]
+
+    assert outputs("SELECT 1", :postgresql, "t") == ["SELECT ?", "SELECT", "t"]
 
     assert :otel_db_query_text.attributes("VALUES (1)", nil, :plain, :postgresql) ==
              {%{}, %{"db.query.text": "VALUES (1)"}}
@@ -505,31 +533,38 @@ defmodule OtelDbQueryTextTest do
 
   test "a statement that is not valid UTF-8 still gets its attributes" do
     statement = <<"SELECT * FROM t WHERE name = '", 0xFF, "'">>
-    assert outputs(statement) == ["SELECT * FROM t WHERE name = ?", "SELECT t", nil]
+    assert outputs(statement) == ["SELECT * FROM t WHERE name = ?", "SELECT t", "t"]
   end
 
-  test "the work for a statement of any length is bounded" do
+  test "a large statement's summary keeps a table named after its first 16 KiB" do
+    ids = fn n, param -> Enum.map_join(1..n, ", ", param) end
+
+    for {database, param} <- [postgresql: &"$#{&1}", clickhouse: &"{user_#{&1}:UInt64}"] do
+      statement =
+        "SELECT * FROM lessons AS l WHERE l.user_id IN (" <>
+          ids.(4_000, param) <> ") AND EXISTS (SELECT 1 FROM courses_raw AS c WHERE c.id = l.id)"
+
+      assert byte_size(statement) > 16_384
+      assert [text, "SELECT lessons SELECT courses_raw", nil] = outputs(statement, database)
+      assert byte_size(text) == 2048
+
+      columns = Enum.map_join(1..3_000, ", ", &"c#{&1}")
+      assert byte_size(columns) > 16_384
+      assert summary("SELECT " <> columns <> " FROM t", database) == "SELECT t"
+    end
+  end
+
+  test "obfuscation time grows linearly with the number of literals" do
     for database <- [:postgresql, :clickhouse] do
-      statement = fn n ->
-        "SELECT * FROM t WHERE id IN (" <> Enum.map_join(1..n, ", ", &"u#{&1}") <> ")"
+      in_list = fn n ->
+        "SELECT * FROM t WHERE id IN (" <> Enum.map_join(1..n, ",", &"#{&1}") <> ")"
       end
 
-      small = statement.(3_000)
-      large = statement.(300_000)
-      assert byte_size(large) > 2_000_000
-      small_work = reductions(fn -> outputs(small, database) end)
-      large_work = reductions(fn -> outputs(large, database) end)
+      small_work = reductions(fn -> outputs(in_list.(10_000), database) end)
+      large_work = reductions(fn -> outputs(in_list.(160_000), database) end)
 
-      assert large_work / small_work < 1.5,
-             "#{small_work} reductions for #{byte_size(small)} bytes, #{large_work} for #{byte_size(large)}"
-
-      for statement <- [small, large] do
-        assert [text, "SELECT t", nil] = outputs(statement, database)
-        assert text == binary_part(statement, 0, 2048)
-      end
-
-      assert summary("SELECT " <> Enum.map_join(1..3_000, ", ", &"c#{&1}") <> " FROM t", database) ==
-               "SELECT"
+      assert large_work / small_work < 2 * 16,
+             "#{small_work} reductions for 10k literals, #{large_work} for 160k"
     end
   end
 

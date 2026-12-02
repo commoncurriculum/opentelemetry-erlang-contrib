@@ -4,7 +4,7 @@
 
 -define(MAX_BYTES, 255).
 
-%% A name with its dotted parts joined as written, keyed by its uppercased text when it is one bare
+%% A name with its dotted parts unquoted and joined, keyed by its uppercased text when it is one bare
 %% word, so that it may be a keyword.
 -type item() :: {name, binary(), binary() | quoted} | {punct, binary()} | value.
 
@@ -22,19 +22,24 @@
 
 -type previous() :: {binary() | quoted | other, binary() | quoted | other}.
 
-%% A statement's operations and targets in order, as written, cut to whole parts within 255 bytes.
--spec summary([otel_db_lexer:token()]) -> binary() | undefined.
+-type part() :: {operation | target, binary()}.
+
+%% A statement's operations and targets in order, unquoted, cut to whole parts within 255 bytes;
+%% and every distinct target it names.
+-spec summary([otel_db_lexer:token()]) -> {binary() | undefined, [binary()]}.
 summary(Tokens) ->
     Items = items([T || {Kind, _} = T <- Tokens, Kind =/= space, Kind =/= comment]),
-    case fit(parts(Items, {start, undefined}, [], {other, other}, []), 0, []) of
-        [] -> undefined;
-        Parts -> iolist_to_binary(lists:join(<<" ">>, Parts))
-    end.
+    Parts = parts(Items, {start, undefined}, [], {other, other}, []),
+    Summary = case fit([Text || {_, Text} <- Parts], 0, []) of
+                  [] -> undefined;
+                  Fit -> iolist_to_binary(lists:join(<<" ">>, Fit))
+              end,
+    {Summary, lists:usort([Text || {target, Text} <- Parts])}.
 
 %% Nothing after an unknown token is read: it may be data.
 -spec items([otel_db_lexer:token()]) -> [item()].
 items([{Kind, Text} | Rest]) when Kind =:= word; Kind =:= quoted ->
-    name(Rest, [Text], Kind);
+    name(Rest, [unquote(Kind, Text)], Kind);
 items([{punct, P} | Rest]) ->
     [{punct, P} | items(Rest)];
 items([{unknown, _} | _]) ->
@@ -45,13 +50,20 @@ items([]) ->
     [].
 
 name([{punct, <<".">>}, {Kind, Text} | Rest], Acc, _Kind) when Kind =:= word; Kind =:= quoted ->
-    name(Rest, [Text | Acc], quoted);
+    name(Rest, [unquote(Kind, Text) | Acc], quoted);
 name(Rest, [Text], word) ->
     [{name, Text, otel_db_lexer:uppercase(Text)} | items(Rest)];
 name(Rest, Acc, _Kind) ->
     [{name, iolist_to_binary(lists:join(<<".">>, lists:reverse(Acc))), quoted} | items(Rest)].
 
--spec parts([item()], level(), [level()], previous(), [binary()]) -> [binary()].
+unquote(quoted, <<Q, Inside/binary>>) when Q =:= $"; Q =:= $` ->
+    binary:replace(binary:part(Inside, 0, byte_size(Inside) - 1), <<Q, Q>>, <<Q>>, [global]);
+unquote(quoted, <<16#E2, 16#80, 16#9C, Inside/binary>>) ->
+    binary:part(Inside, 0, byte_size(Inside) - 3);
+unquote(_Kind, Text) ->
+    Text.
+
+-spec parts([item()], level(), [level()], previous(), [part()]) -> [part()].
 parts([], _Level, _Stack, _Previous, Acc) ->
     lists:reverse(Acc);
 parts([{punct, <<";">>} | Rest], _Level, _Stack, _Previous, Acc) ->
@@ -80,18 +92,18 @@ after_target(list) -> listed;
 after_target(single) -> none;
 after_target(copy) -> ignore.
 
--spec step(item(), [item()], level(), previous()) -> {level(), [binary()]}.
+-spec step(item(), [item()], level(), previous()) -> {level(), [part()]}.
 step({name, Text, Key} = Item, Rest, {start, Operation}, Previous) when is_binary(Key) ->
     case operation(Key) of
         undefined when Key =:= <<"WITH">>; Key =:= <<"EXPLAIN">> -> {{prefix, Key}, []};
         undefined -> step(Item, Rest, {none, Operation}, Previous);
-        Next -> {{Next, Key}, [Text]}
+        Next -> {{Next, Key}, [{operation, Text}]}
     end;
 step({name, Text, Key} = Item, Rest, {Expect, Operation} = Level, Previous)
   when Expect =:= open; Expect =:= prefix ->
     Query = lists:member(Key, [<<"SELECT">>, <<"INSERT">>, <<"UPDATE">>, <<"DELETE">>, <<"MERGE">>]),
     if
-        Query -> {{operation(Key), Key}, [Text]};
+        Query -> {{operation(Key), Key}, [{operation, Text}]};
         Expect =:= open, Key =:= <<"WITH">> -> {{prefix, Key}, []};
         Expect =:= open -> step(Item, Rest, {none, Operation}, Previous);
         true -> {Level, []}
@@ -114,7 +126,7 @@ step({name, _, Key}, _Rest, {{target, _}, _} = Level, _Previous)
 step({name, Text, Key} = Item, Rest, {{target, Mode}, Operation}, Previous) ->
     case is_keyword(Key) of
         true -> step(Item, Rest, {none, Operation}, Previous);
-        false -> {{after_target(Mode), Operation}, [Text]}
+        false -> {{after_target(Mode), Operation}, [{target, Text}]}
     end;
 step(Item, Rest, {{target, _}, Operation}, Previous) ->
     step(Item, Rest, {none, Operation}, Previous);
@@ -128,7 +140,7 @@ step({name, _, Key} = Item, Rest, {listed, Operation} = Level, Previous) ->
 step(_Item, _Rest, {listed, _} = Level, _Previous) ->
     {Level, []};
 step({name, Text, <<"SELECT">>}, _Rest, {none, Operation}, _Previous) ->
-    {{none, case Operation of undefined -> <<"SELECT">>; _ -> Operation end}, [Text]};
+    {{none, case Operation of undefined -> <<"SELECT">>; _ -> Operation end}, [{operation, Text}]};
 step({name, _, Key}, _Rest, {none, Operation}, Previous) when is_binary(Key), Operation =/= undefined ->
     {{clause(Key, Operation, Previous), Operation}, []};
 step(_Item, _Rest, {none, _} = Level, _Previous) ->
