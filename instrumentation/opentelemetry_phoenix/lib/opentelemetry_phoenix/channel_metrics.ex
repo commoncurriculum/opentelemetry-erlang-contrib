@@ -86,18 +86,14 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   def handle_channel_handled_in(
         _event,
         %{duration: duration},
-        %{event: event, socket: %{handler: handler, channel: channel}},
+        %{socket: %{handler: handler, channel: channel}},
         _config
       )
       when is_integer(duration) do
     Histogram.record(
       @handle_in_duration,
       System.convert_time_unit(duration, :native, :nanosecond) / 1_000_000_000,
-      %{
-        "phoenix.socket": inspect(handler),
-        "phoenix.channel": inspect(channel),
-        "phoenix.channel.event": event
-      }
+      %{"phoenix.socket": inspect(handler), "phoenix.channel": inspect(channel)}
     )
   end
 

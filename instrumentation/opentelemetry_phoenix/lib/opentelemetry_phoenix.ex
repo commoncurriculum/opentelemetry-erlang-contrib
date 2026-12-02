@@ -93,7 +93,8 @@ defmodule OpentelemetryPhoenix do
     * `phoenix.socket.connection.count` (`{connection}`) - socket connections with at least
       one joined channel, by `phoenix.socket`.
     * `phoenix.channel.handle_in.duration` (seconds) - one measurement per `handle_in/3`, by
-      `phoenix.socket`, `phoenix.channel` and `phoenix.channel.event`.
+      `phoenix.socket` and `phoenix.channel`. The client names the event, so it is not an
+      attribute; the `HANDLE_IN` span carries it.
 
   Recording is a no-op unless the `opentelemetry_experimental` SDK is started before `setup/1`.
 

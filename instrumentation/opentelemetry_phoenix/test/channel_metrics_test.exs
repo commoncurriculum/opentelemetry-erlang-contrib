@@ -21,7 +21,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     def join("room:" <> _id, _params, socket), do: {:ok, socket}
     def join(_topic, _params, _socket), do: {:error, %{reason: "unauthorized"}}
 
-    def handle_in("ping", _params, socket), do: {:reply, :ok, socket}
+    def handle_in(_event, _params, socket), do: {:reply, :ok, socket}
   end
 
   defmodule UserSocket do
@@ -95,14 +95,14 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(expected_counts(1)) == expected_counts(1)
   end
 
-  test "records phoenix.channel.handle_in.duration by event" do
+  test "records phoenix.channel.handle_in.duration by socket and channel, however many events a client sends" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
       |> subscribe_and_join(RoomChannel, "room:1")
 
-    for _ <- 1..2 do
-      ref = push(socket, "ping", %{})
+    for n <- 1..1_000 do
+      ref = push(socket, "event:#{n}", %{})
       assert_reply(ref, :ok)
     end
 
@@ -112,14 +112,12 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
                     metric(
                       name: :"phoenix.channel.handle_in.duration",
                       unit: :s,
-                      data: histogram(datapoints: [histogram_datapoint(attributes: attributes, count: 2)])
+                      data: histogram(datapoints: datapoints)
                     )}
 
-    assert attributes == %{
-             "phoenix.socket": inspect(UserSocket),
-             "phoenix.channel": inspect(RoomChannel),
-             "phoenix.channel.event": "ping"
-           }
+    assert Enum.map(datapoints, &{histogram_datapoint(&1, :attributes), histogram_datapoint(&1, :count)}) == [
+             {%{"phoenix.socket": inspect(UserSocket), "phoenix.channel": inspect(RoomChannel)}, 1_000}
+           ]
   end
 
   test "a restart of the JoinedChannels server keeps counting the channels still joined" do

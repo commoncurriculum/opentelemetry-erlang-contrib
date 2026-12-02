@@ -4,6 +4,13 @@
 
 ### Bug Fixes
 
+* `phoenix.channel.handle_in.duration` no longer has a `phoenix.channel.event` attribute. The
+  client names the event, so on a channel with a catch-all `handle_in/3` every new name made a new
+  data point, and with cumulative temporality the SDK kept each one for good: a client could grow
+  the application's memory without bound. The histogram is now by `phoenix.socket` and
+  `phoenix.channel` only, both modules in the application. Latency by event is on the
+  `HANDLE_IN` spans, which `use OpentelemetryPhoenix.Channel` names after the event.
+
 * A crash of the process that tracks joined channels no longer kills every joined channel. Channels
   were linked to a Registry; they are now monitored by a server. Their rows live in a table the
   application creates when it starts, so a restarted server monitors them again and
@@ -58,8 +65,8 @@
 * Records channel metrics: `phoenix.channel.count` and `phoenix.socket.connection.count`
   (observable up-down counters of joined channels and the socket connections carrying
   them, by `phoenix.socket` and `phoenix.channel`), and the
-  `phoenix.channel.handle_in.duration` histogram (seconds, by `phoenix.socket`,
-  `phoenix.channel` and `phoenix.channel.event`). The library now has an application,
+  `phoenix.channel.handle_in.duration` histogram (seconds, by `phoenix.socket` and
+  `phoenix.channel`). The library now has an application,
   which supervises the server that tracks joined channels.
 
 ## 2.0.0
