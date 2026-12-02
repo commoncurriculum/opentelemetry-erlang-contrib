@@ -146,9 +146,9 @@ defmodule OpentelemetryPostgrexTest do
     OpentelemetryPostgrex.setup()
 
     Postgrex.query!(conn, "with t as (select 1) select * from t", [], source: "t")
-    assert_receive {:span, span(name: "select select t", attributes: attributes)}
+    assert_receive {:span, span(name: "SELECT SELECT t", attributes: attributes)}
     attributes = :otel_attributes.map(attributes)
-    assert %{"db.query.summary": "select select t", "db.collection.name": "t"} = attributes
+    assert %{"db.query.summary": "SELECT SELECT t", "db.collection.name": "t"} = attributes
     assert %{"db.operation.name": "SELECT"} = attributes
 
     Postgrex.query!(

@@ -291,6 +291,31 @@ defmodule OpentelemetryChTest do
     assert %{"db.query.text": "SELECT ?, ?, {a:UInt8}"} = :otel_attributes.map(attributes)
   end
 
+  test "a query parameter keeps its type's arguments in db.query.text", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    statement =
+      "select {d:Decimal(18, 4)}, {t:DateTime64(6)}, {f:FixedString(3)}, " <>
+        "{a:Array(Nullable(String))}, {m:Map(String, UInt64)}, 7"
+
+    params = %{
+      "d" => "1.5",
+      "t" => "2026-01-01 00:00:00.000001",
+      "f" => "abc",
+      "a" => ["x", nil],
+      "m" => %{"k" => 1}
+    }
+
+    Ch.query!(conn, statement, params)
+
+    assert_receive {:span, span(name: "SELECT", attributes: attributes)}
+
+    assert %{"db.query.text": text, "db.query.summary": "SELECT"} =
+             :otel_attributes.map(attributes)
+
+    assert text == String.replace_suffix(statement, "7", "?")
+  end
+
   test "an insert's inline rows are left out of db.query.text and db.query.summary", %{conn: conn} do
     OpentelemetryCh.setup()
 
