@@ -3,6 +3,8 @@ defmodule OpentelemetryFinch.PoolMetricsTest do
 
   require Record
 
+  @moduletag :pool_metrics
+
   for name <- [:metric, :sum, :datapoint] do
     Record.defrecord(
       name,
@@ -70,7 +72,7 @@ defmodule OpentelemetryFinch.PoolMetricsTest do
     Enum.each(handlers, &send(&1, :release))
     Enum.each(requests, &({:ok, %{status: 200}} = Task.await(&1)))
 
-    assert open_connections() == %{bypass.port => 0, configured.port => 0}
+    assert_open_connections_reach(%{bypass.port => 0, configured.port => 0})
   end
 
   test "observes nothing, and logs no error, while the Finch instance isn't running" do
@@ -86,6 +88,21 @@ defmodule OpentelemetryFinch.PoolMetricsTest do
       end)
 
     refute log =~ "unknown registry"
+  end
+
+  # NimblePool checks a connection back in asynchronously, after the request has returned.
+  defp assert_open_connections_reach(expected, attempts \\ 100) do
+    case open_connections() do
+      ^expected ->
+        :ok
+
+      _actual when attempts > 1 ->
+        Process.sleep(10)
+        assert_open_connections_reach(expected, attempts - 1)
+
+      actual ->
+        assert actual == expected
+    end
   end
 
   defp open_connections do

@@ -34,7 +34,13 @@
   "packages": {
     "opentelemetry_bandit": { "dialyzer": true },
     "opentelemetry_broadway": { "compile_flags": "" },
-    "opentelemetry_finch": { "compile_flags": "" },
+    "opentelemetry_finch": {
+      "compile_flags": "",
+      "variants": [
+        { "variant": "Finch locked", "env": { "MIX_ENV": "test" } },
+        { "variant": "Finch 0.21.0", "env": { "FINCH_VERSION": "0.21.0", "MIX_ENV": "test" } }
+      ]
+    },
     "opentelemetry_grpc": {
       "variants": [
         { "variant": "gRPC 0", "env": { "GRPC_VERSION": "0" } },
