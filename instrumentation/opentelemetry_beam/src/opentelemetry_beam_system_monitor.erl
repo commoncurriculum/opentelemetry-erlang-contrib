@@ -53,7 +53,8 @@ max_heap_size_option(Bytes) ->
     end.
 
 %% Older VMs silently drop include_shared_binaries instead of rejecting it. A process's
-%% max_heap_size takes exactly the sizes the system default takes.
+%% max_heap_size takes exactly the sizes the system default takes. The VM takes 0 as no limit,
+%% which would lift a +hmax, so a configured size under one word is rejected.
 check_max_heap_size(Words) ->
     Self = self(),
     {Pid, Ref} = spawn_monitor(
@@ -63,6 +64,8 @@ check_max_heap_size(Words) ->
                            Result = case maps:get(include_shared_binaries, Flag, false) of
                                         false ->
                                             unsupported;
+                                        true when Words =:= 0 ->
+                                            rejected;
                                         true ->
                                             try erlang:process_flag(max_heap_size,
                                                                     #{size => Words, kill => false, error_logger => false,

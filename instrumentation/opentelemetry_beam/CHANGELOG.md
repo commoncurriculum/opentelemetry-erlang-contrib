@@ -21,7 +21,8 @@
   backwards when something resets the VM's counters (`msacc:start/1`, `msacc:reset/0`) or the
   application restarts.
 * A `max_heap_size_bytes` the VM rejects as a maximum heap size is ignored with a warning instead
-  of stopping the application.
+  of stopping the application. So is one under one word, which the VM would take as no limit and
+  lift a `+hmax`.
 * Memory attributes use `beam.memory.type` (`system`, `processes`, `atom`, `binary`, `code`,
   `ets`, `other`) and `beam.memory.state` (`used`, `free`) instead of the bare `kind` and
   `usage` keys.

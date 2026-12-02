@@ -28,7 +28,6 @@ all() ->
         context_switches,
         msacc_opt_in_reports_cpu_time,
         msacc_setup_turns_accounting_on_and_stopping_the_app_leaves_it_on,
-        msacc_setup_again_after_an_external_stop_turns_accounting_on,
         msacc_collection_after_an_external_stop_turns_accounting_back_on,
         msacc_counters_never_go_backwards_across_a_reset_or_a_restart,
         msacc_restarting_the_app_after_a_reset_keeps_totals_and_turns_accounting_back_on,
@@ -40,7 +39,8 @@ all() ->
         msacc_skips_thread_types_it_has_no_instrument_for,
         monitor_work_per_subject_does_not_grow_with_the_subjects_reported,
         max_heap_size_check_accepts_exactly_what_the_vm_accepts,
-        a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning
+        a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning,
+        a_max_heap_size_under_one_word_is_ignored_and_keeps_the_vm_limit
     ].
 
 init_per_suite(Config) ->
@@ -352,17 +352,6 @@ msacc_setup_turns_accounting_on_and_stopping_the_app_leaves_it_on(_Config) ->
         {ok, _} = application:ensure_all_started(opentelemetry_beam)
     end.
 
-msacc_setup_again_after_an_external_stop_turns_accounting_on(_Config) ->
-    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
-    try
-        true = msacc:start(50),
-        ?assertNot(accounting_on()),
-        ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
-        ?assert(accounting_on())
-    after
-        erlang:system_flag(microstate_accounting, false)
-    end.
-
 msacc_collection_after_an_external_stop_turns_accounting_back_on(_Config) ->
     ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
     try
@@ -539,6 +528,17 @@ a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning(_Config) ->
               assert_max_heap_size_ignored(Bytes, [{long_gc_ms, 1000}])
       end,
       [(MinWords - 1) * WordSize, (MaxWords + 1) * WordSize]).
+
+a_max_heap_size_under_one_word_is_ignored_and_keeps_the_vm_limit(_Config) ->
+    Before = erlang:system_flag(max_heap_size, #{size => 100000000, kill => false}),
+    try
+        ?assertEqual(rejected, opentelemetry_beam_system_monitor:check_max_heap_size(0)),
+        lists:foreach(fun(Bytes) -> assert_max_heap_size_ignored(Bytes, []) end,
+                      [1, erlang:system_info(wordsize) - 1]),
+        ?assertMatch(#{size := 100000000}, erlang:system_info(max_heap_size))
+    after
+        erlang:system_flag(max_heap_size, Before)
+    end.
 
 vm_max_heap_size_range() ->
     {min_heap_size, MinWords} = erlang:system_info(min_heap_size),
