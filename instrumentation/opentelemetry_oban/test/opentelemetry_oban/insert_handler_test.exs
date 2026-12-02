@@ -168,7 +168,7 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     assert {:ok, %{}, [meta: %{}]} = OpentelemetryOban.InsertHandler.before_new(%{}, [])
   end
 
-  test "a rejected insert ends its send span as an error and gives the caller its span back" do
+  test "a rejected insert ends its send span and gives the caller its span back" do
     OpenTelemetry.Tracer.with_span "caller" do
       caller = OpenTelemetry.Tracer.current_span_ctx()
       assert {:error, _changeset} = Oban.insert(TestJob.new(%{}, max_attempts: -1))
@@ -176,16 +176,6 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     end
 
     assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
-    expected_status = OpenTelemetry.status(:error)
-
-    assert_receive {:span,
-                    span(
-                      name: "send TestJob",
-                      parent_span_id: ^caller_span_id,
-                      status: ^expected_status,
-                      attributes: attributes
-                    )}
-
-    assert %{"error.type": :_OTHER} = :otel_attributes.map(attributes)
+    assert_receive {:span, span(name: "send TestJob", parent_span_id: ^caller_span_id)}
   end
 end

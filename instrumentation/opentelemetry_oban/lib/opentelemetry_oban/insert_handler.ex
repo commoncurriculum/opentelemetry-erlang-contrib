@@ -1,13 +1,24 @@
 defmodule OpentelemetryOban.InsertHandler do
   @moduledoc false
 
-  alias OpenTelemetry.SemConv.Incubating.MessagingAttributes
-  alias OpenTelemetry.Span
-  alias OpentelemetryOban.Errors
+  alias OpentelemetryOban.SendSpan
 
   require Logger
 
   @tracer_id __MODULE__
+
+  # Oban 2.17 added the changeset to the insert_job start metadata.
+  @oban_requirement ">= 2.17.0"
+
+  def ensure_supported_oban!(vsn) do
+    unless vsn && Version.match?(to_string(vsn), @oban_requirement) do
+      raise ArgumentError,
+            "OpentelemetryOban's insert option requires oban #{@oban_requirement}, " <>
+              "found #{vsn || "none"}. Upgrade oban or use OpentelemetryOban.insert/3."
+    end
+
+    :ok
+  end
 
   def attach() do
     :telemetry.attach_many(
@@ -32,42 +43,33 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   def handle_event([:oban, :engine, :insert_job, :start], _measurements, metadata, _config) do
-    worker = Ecto.Changeset.get_field(metadata.changeset, :worker)
-
-    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, "send #{worker}", metadata, %{
-      kind: :producer,
-      attributes: OpentelemetryOban.attributes_before_insert(metadata.changeset)
-    })
+    OpentelemetryTelemetry.start_telemetry_span(
+      @tracer_id,
+      SendSpan.name(metadata.changeset),
+      metadata,
+      %{kind: :producer, attributes: SendSpan.attributes(metadata.changeset)}
+    )
   rescue
     exception -> warn(exception)
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :start], _measurements, metadata, _config) do
-    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, "send", metadata, %{
+    {name, attributes} = SendSpan.batch(metadata.changesets)
+
+    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
       kind: :producer,
-      attributes: OpentelemetryOban.attributes_before_insert_all()
+      attributes: attributes
     })
   rescue
     exception -> warn(exception)
   end
 
   def handle_event([:oban, :engine, :insert_job, :stop], _measurements, metadata, _config) do
-    end_span_after(metadata, &record_insert(&1, metadata))
+    end_span_after(metadata, &SendSpan.record_result(&1, insert_result(metadata)))
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :stop], _measurements, metadata, _config) do
-    end_span_after(metadata, fn ctx ->
-      Span.update_name(
-        ctx,
-        OpentelemetryOban.insert_all_span_name(Enum.map(metadata.jobs, & &1.worker))
-      )
-
-      Span.set_attribute(
-        ctx,
-        MessagingAttributes.messaging_batch_message_count(),
-        length(metadata.jobs)
-      )
-    end)
+    end_span_after(metadata, &SendSpan.record_result(&1, metadata.jobs))
   end
 
   def handle_event(
@@ -76,16 +78,7 @@ defmodule OpentelemetryOban.InsertHandler do
         %{kind: kind, reason: reason, stacktrace: stacktrace} = metadata,
         _config
       ) do
-    end_span_after(metadata, fn ctx ->
-      ctx
-      |> Errors.record_exception(kind, reason, stacktrace)
-      |> Errors.set_error_type()
-
-      Span.set_status(
-        ctx,
-        OpenTelemetry.status(:error, Exception.format_banner(kind, reason, stacktrace))
-      )
-    end)
+    end_span_after(metadata, &SendSpan.record_exception(&1, kind, reason, stacktrace))
   end
 
   def before_new(args, opts) do
@@ -112,16 +105,16 @@ defmodule OpentelemetryOban.InsertHandler do
       {:ok, args, opts}
   end
 
-  # Oban adds the job to the stop metadata only when the insert succeeded.
-  defp record_insert(ctx, %{job: job}),
-    do: Span.set_attributes(ctx, OpentelemetryOban.attributes_after_insert(job))
-
-  defp record_insert(ctx, _rejected), do: OpentelemetryOban.record_rejected_insert(ctx)
+  # Oban's stop metadata has the job only when the insert succeeded. Oban's engines reject an
+  # insert with an error changeset, which the metadata doesn't carry.
+  defp insert_result(%{job: job}), do: {:ok, job}
+  defp insert_result(%{changeset: changeset}), do: {:error, changeset}
 
   defp end_span_after(metadata, fun) do
-    @tracer_id
-    |> OpentelemetryTelemetry.set_current_telemetry_span(metadata)
-    |> fun.()
+    case OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata) do
+      :undefined -> :ok
+      ctx -> fun.(ctx)
+    end
   rescue
     exception -> warn(exception)
   after

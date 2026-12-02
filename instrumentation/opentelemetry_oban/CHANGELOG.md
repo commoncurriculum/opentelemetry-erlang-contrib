@@ -20,9 +20,8 @@
   with `messaging.batch.message_count` for `insert_all`), from Oban's
   `[:oban, :engine, :insert_job | :insert_all_jobs]` telemetry. With Oban Pro loaded, a global worker
   hook writes the trace context into each job's meta, so jobs link to the trace that enqueued them
-  without the `OpentelemetryOban.insert` wrapper. A rejected insert (an invalid changeset) ends its
-  span with an error status and `error.type: _OTHER`, and a span ends even if setting its
-  attributes raises. Adds a dependency on `opentelemetry_process_propagator`.
+  without the `OpentelemetryOban.insert` wrapper. Needs Oban 2.17 or later: on older versions
+  `setup/1` raises `ArgumentError`. Adds a dependency on `opentelemetry_process_propagator`.
 * Trace Oban's engine, notifier and peer work (`oban.engine.fetch_jobs`, `oban.engine.complete_job`,
   `oban.peer.election`, ...) as internal spans, so the queries Oban makes have a parent span instead
   of each starting its own trace. Off by default, since Oban polls every queue on every node; turn it on with `internal: []`.
@@ -45,8 +44,19 @@
   deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
 * `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
   `send` and `process` spans. It was an integer.
-* `OpentelemetryOban.insert` gives the `send` span of a rejected insert an error status and
-  `error.type: _OTHER`, as the `insert: []` handler does. It left the status unset.
+* `send` spans record a failed insert the same way through `insert`, `insert!` and `insert_all`,
+  whether made with the `OpentelemetryOban` wrappers or plain `Oban` calls under `insert: []`: an
+  error status with no description, and `error.type`. An invalid changeset is
+  `Ecto.InvalidChangesetError` with no exception event, since the exception's message carries the
+  job's args. Anything else raised, such as a `Postgrex.Error`, adds an exception event. For the
+  wrappers this changes:
+  * `OpentelemetryOban.insert` returning `{:error, changeset}` marks the span as an error; it left
+    the status unset.
+  * `OpentelemetryOban.insert!` no longer records an exception event for an invalid changeset.
+  * `OpentelemetryOban.insert` and `OpentelemetryOban.insert_all` record an exception they raise;
+    they recorded nothing.
+  * `OpentelemetryOban.insert_all` sets `messaging.batch.message_count` to the number of jobs
+    inserted, and updates the span name to match them, as the `insert: []` handler does.
 
 ### Fixed
 
