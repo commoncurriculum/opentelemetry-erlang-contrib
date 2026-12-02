@@ -87,6 +87,188 @@ defmodule OpentelemetryOban.SendSpanTest do
     end
   end
 
+  @scenarios [
+    "insert: ok",
+    "insert with options: ok",
+    "insert: invalid changeset",
+    "insert: engine error",
+    "insert: Postgrex raise",
+    "insert: unique conflict",
+    "insert: not a changeset",
+    "insert!: ok",
+    "insert! with options: ok",
+    "insert!: invalid changeset",
+    "insert!: engine error",
+    "insert_all: list",
+    "insert_all: changesets wrapper",
+    "insert_all: stream",
+    "insert_all: stream with options",
+    "insert_all: changesets wrapper of a stream",
+    "insert_all: function",
+    "insert_all: empty list",
+    "insert_all: mixed workers",
+    "insert_all: engine error",
+    "insert_all: raising changesets wrapper"
+  ]
+
+  for scenario <- @scenarios do
+    test "the wrapper and the insert handler record #{scenario} identically" do
+      wrapper = through(OpentelemetryOban, [], unquote(scenario))
+      handler = through(Oban, [insert: []], unquote(scenario))
+
+      assert wrapper == handler
+      assert wrapper.evaluations in [0, 2]
+      assert wrapper.spans != [] or wrapper.result == {:raised, FunctionClauseError}
+    end
+  end
+
+  defp scenario(m, "insert: ok", _phase), do: m.insert(TestJob.new(%{}))
+
+  defp scenario(m, "insert with options: ok", _phase),
+    do: m.insert(TestJob.new(%{}), timeout: 5_000)
+
+  defp scenario(m, "insert: invalid changeset", _phase),
+    do: m.insert(TestJob.new(%{}, max_attempts: -1))
+
+  defp scenario(m, "insert: engine error", _phase), do: m.insert(FailingOban, TestJob.new(%{}))
+  defp scenario(m, "insert: Postgrex raise", _phase), do: m.insert(nul_byte_job())
+
+  defp scenario(m, "insert: unique conflict", phase) do
+    changeset = TestJob.new(%{"phase" => phase}, unique: [period: 60])
+    {:ok, _job} = m.insert(changeset)
+    m.insert(changeset)
+  end
+
+  defp scenario(m, "insert: not a changeset", _phase), do: m.insert(Oban, %{})
+  defp scenario(m, "insert!: ok", _phase), do: m.insert!(TestJob.new(%{}))
+
+  defp scenario(m, "insert! with options: ok", _phase),
+    do: m.insert!(TestJob.new(%{}), timeout: 5_000)
+
+  defp scenario(m, "insert!: invalid changeset", _phase),
+    do: m.insert!(TestJob.new(%{}, max_attempts: -1))
+
+  defp scenario(m, "insert!: engine error", _phase), do: m.insert!(FailingOban, TestJob.new(%{}))
+
+  defp scenario(m, "insert_all: list", _phase),
+    do: m.insert_all([TestJob.new(%{}), TestJob.new(%{})])
+
+  defp scenario(m, "insert_all: changesets wrapper", _phase),
+    do: m.insert_all(%{changesets: [TestJob.new(%{})]})
+
+  defp scenario(m, "insert_all: stream", _phase), do: m.insert_all(job_stream())
+
+  defp scenario(m, "insert_all: stream with options", _phase),
+    do: m.insert_all(job_stream(), timeout: 5_000)
+
+  defp scenario(m, "insert_all: changesets wrapper of a stream", _phase),
+    do: m.insert_all(%{changesets: job_stream()})
+
+  defp scenario(m, "insert_all: function", _phase),
+    do: m.insert_all(fn _changes -> [TestJob.new(%{})] end)
+
+  defp scenario(m, "insert_all: empty list", _phase), do: m.insert_all([])
+
+  defp scenario(m, "insert_all: mixed workers", _phase),
+    do: m.insert_all([TestJob.new(%{}), TestJobThatReturnsError.new(%{})])
+
+  defp scenario(m, "insert_all: engine error", _phase),
+    do: m.insert_all(FailingOban, [TestJob.new(%{})])
+
+  defp scenario(m, "insert_all: raising changesets wrapper", _phase),
+    do: m.insert_all(%{changesets: [nul_byte_job()]})
+
+  defp nul_byte_job, do: TestJob.new(%{"text" => "nul \u0000 byte"})
+
+  defp job_stream do
+    test_pid = self()
+
+    Stream.map(1..2, fn _ ->
+      send(test_pid, :evaluated)
+      TestJob.new(%{})
+    end)
+  end
+
+  defp through(module, setup_opts, scenario) do
+    TestHelpers.remove_oban_handlers()
+    OpentelemetryOban.setup(setup_opts)
+
+    result =
+      OpenTelemetry.Tracer.with_span "caller" do
+        caller = OpenTelemetry.Tracer.current_span_ctx()
+        result = attempt_result(fn -> scenario(module, scenario, inspect(module)) end)
+        assert OpenTelemetry.Tracer.current_span_ctx() == caller
+        result
+      end
+
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+    spans = collect_spans()
+    assert Enum.all?(spans, &match?(span(parent_span_id: ^caller_span_id), &1))
+
+    %{
+      result: result,
+      evaluations: length(collect_evaluations()),
+      spans: spans |> Enum.sort_by(&span(&1, :start_time)) |> Enum.map(&comparable/1)
+    }
+  end
+
+  defp attempt_result(fun) do
+    {:returned, comparable_result(fun.())}
+  rescue
+    exception -> {:raised, exception.__struct__}
+  end
+
+  defp comparable_result(%Oban.Job{} = job), do: {:job, job.worker, job.conflict?}
+  defp comparable_result(%Ecto.Changeset{} = changeset), do: {:changeset, changeset.valid?}
+  defp comparable_result(list) when is_list(list), do: Enum.map(list, &comparable_result/1)
+
+  defp comparable_result(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> comparable_result() |> List.to_tuple()
+
+  defp comparable_result(term), do: term
+
+  defp collect_spans do
+    receive do
+      {:span, span(name: "caller")} -> collect_spans()
+      {:span, span() = span} -> [span | collect_spans()]
+    after
+      100 -> []
+    end
+  end
+
+  defp collect_evaluations do
+    receive do
+      :evaluated -> [:evaluated | collect_evaluations()]
+    after
+      0 -> []
+    end
+  end
+
+  @ids [:"oban.job.job_id", :"messaging.message.id"]
+
+  defp comparable(span) do
+    %{
+      name: span(span, :name),
+      kind: span(span, :kind),
+      status: span(span, :status),
+      attributes:
+        span
+        |> span(:attributes)
+        |> :otel_attributes.map()
+        |> Map.new(fn {key, value} -> {key, if(key in @ids, do: :id, else: value)} end),
+      events:
+        span
+        |> span(:events)
+        |> :otel_events.list()
+        |> Enum.map(fn event(name: name, attributes: attributes) ->
+          {name,
+           attributes
+           |> :otel_attributes.map()
+           |> Map.update(:"exception.stacktrace", nil, &is_binary/1)}
+        end)
+    }
+  end
+
   defp handler_ids, do: Enum.map(:telemetry.list_handlers([:oban, :engine]), & &1.id)
 
   defp start_oban(name, engine) do

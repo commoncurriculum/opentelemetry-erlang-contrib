@@ -17,7 +17,6 @@ defmodule OpentelemetryOban do
   """
 
   alias Ecto.Changeset
-  alias Ecto.Multi
   alias OpentelemetryOban.SendSpan
 
   require Logger
@@ -123,7 +122,7 @@ defmodule OpentelemetryOban do
       |> Enum.into(%{})
 
     if opts.insert != :disabled do
-      OpentelemetryOban.InsertHandler.ensure_supported_oban!()
+      OpentelemetryOban.InsertHandler.attach()
     end
 
     if opts.job != :disabled do
@@ -138,10 +137,6 @@ defmodule OpentelemetryOban do
       OpentelemetryOban.InternalHandler.attach()
     end
 
-    if opts.insert != :disabled do
-      OpentelemetryOban.InsertHandler.attach()
-    end
-
     if opts.queue_metrics != :disabled do
       OpentelemetryOban.QueueMetrics.setup(opts.queue_metrics)
     end
@@ -149,34 +144,42 @@ defmodule OpentelemetryOban do
     :ok
   end
 
+  defguardp is_stream(value) when is_struct(value, Stream) or is_function(value, 2)
+
+  defguardp is_insertable(changesets)
+            when is_list(changesets) or is_stream(changesets) or is_function(changesets, 1) or
+                   (is_map_key(changesets, :changesets) and
+                      (is_list(changesets.changesets) or is_stream(changesets.changesets) or
+                         is_function(changesets.changesets, 1)))
+
+  def insert(%Changeset{} = changeset, opts), do: insert(Oban, changeset, opts)
+
   def insert(name \\ Oban, changeset, opts \\ [])
 
   def insert(name, %Changeset{} = changeset, opts) do
-    with_send_span(
-      SendSpan.start(changeset),
-      fn -> Oban.insert(name, add_tracing_information_to_meta(changeset), opts) end,
-      fn
-        ctx, {:ok, job} -> SendSpan.record_inserted(ctx, job)
-        ctx, {:error, _reason} -> SendSpan.record_rejected(ctx, changeset)
-      end
-    )
+    with_send_span(SendSpan.start(changeset), fn ctx ->
+      result = Oban.insert(name, add_tracing_information_to_meta(changeset), opts)
+      SendSpan.record_insert(ctx, changeset, inserted_job(result))
+      result
+    end)
   end
 
-  def insert(%Multi{} = multi, multi_name, changeset_or_fun) do
-    Oban.insert(multi, multi_name, changeset_or_fun)
-  end
+  def insert(multi, multi_name, changeset_or_fun),
+    do: Oban.insert(multi, multi_name, changeset_or_fun)
 
-  def insert(name, multi, multi_name, changeset_or_fun) do
-    Oban.insert(name, multi, multi_name, changeset_or_fun)
-  end
+  def insert(name_or_multi, multi_or_name, changeset_or_fun, opts_or_changeset),
+    do: Oban.insert(name_or_multi, multi_or_name, changeset_or_fun, opts_or_changeset)
 
-  def insert(name, multi, multi_name, changeset_or_fun, opts) do
-    Oban.insert(name, multi, multi_name, changeset_or_fun, opts)
-  end
+  def insert(name, multi, multi_name, changeset_or_fun, opts),
+    do: Oban.insert(name, multi, multi_name, changeset_or_fun, opts)
+
+  def insert!(%Changeset{} = changeset, opts), do: insert!(Oban, changeset, opts)
+
+  def insert!(name \\ Oban, changeset, opts \\ [])
 
   # Oban.insert!/3 raises after Oban's insert telemetry span ends. Raising after the send span
   # ends, rather than wrapping Oban.insert!/3, records what the insert handler records.
-  def insert!(name \\ Oban, %Changeset{} = changeset, opts \\ []) do
+  def insert!(name, %Changeset{} = changeset, opts) do
     case insert(name, changeset, opts) do
       {:ok, job} ->
         job
@@ -189,33 +192,29 @@ defmodule OpentelemetryOban do
     end
   end
 
-  def insert_all(name \\ Oban, changesets_or_wrapper, opts \\ [])
+  def insert!(name, changeset, opts), do: Oban.insert!(name, changeset, opts)
 
-  def insert_all(name, %{changesets: changesets}, opts) when is_list(changesets) do
-    insert_all(name, changesets, opts)
+  def insert_all(changesets, opts) when is_insertable(changesets),
+    do: insert_all(Oban, changesets, opts)
+
+  def insert_all(name \\ Oban, changesets, opts \\ [])
+
+  def insert_all(name, changesets, opts) when is_insertable(changesets) and is_list(opts) do
+    with_send_span(SendSpan.start_batch(changesets), fn ctx ->
+      jobs = Oban.insert_all(name, add_tracing_information_to_all(changesets), opts)
+      SendSpan.record_insert_all(ctx, jobs)
+      jobs
+    end)
   end
 
-  def insert_all(name, changesets, opts) when is_list(changesets) do
-    with_send_span(
-      SendSpan.start_batch(changesets),
-      fn ->
-        Oban.insert_all(name, Enum.map(changesets, &add_tracing_information_to_meta/1), opts)
-      end,
-      &SendSpan.record_batch_inserted/2
-    )
-  end
+  def insert_all(multi, multi_name, changesets),
+    do: Oban.insert_all(multi, multi_name, changesets)
 
-  def insert_all(%Multi{} = multi, multi_name, changesets_or_wrapper) do
-    Oban.insert_all(multi, multi_name, changesets_or_wrapper)
-  end
+  def insert_all(name_or_multi, multi_or_name, changesets, opts_or_changesets),
+    do: Oban.insert_all(name_or_multi, multi_or_name, changesets, opts_or_changesets)
 
-  def insert_all(name, multi, multi_name, changesets_or_wrapper) do
-    Oban.insert_all(name, multi, multi_name, changesets_or_wrapper)
-  end
-
-  def insert_all(name, multi, multi_name, changesets_or_wrapper, opts) do
-    Oban.insert_all(name, multi, multi_name, changesets_or_wrapper, opts)
-  end
+  def insert_all(name, multi, multi_name, changesets, opts),
+    do: Oban.insert_all(name, multi, multi_name, changesets, opts)
 
   defp normalize_legacy_opts(opts) do
     case Keyword.pop(opts, :trace) do
@@ -241,7 +240,19 @@ defmodule OpentelemetryOban do
     end
   end
 
-  defp add_tracing_information_to_meta(changeset) do
+  defp add_tracing_information_to_all(changesets) when is_list(changesets),
+    do: Enum.map(changesets, &add_tracing_information_to_meta/1)
+
+  defp add_tracing_information_to_all(%{changesets: changesets} = wrapper),
+    do: %{wrapper | changesets: add_tracing_information_to_all(changesets)}
+
+  defp add_tracing_information_to_all(fun) when is_function(fun, 1),
+    do: fn changes -> add_tracing_information_to_all(fun.(changes)) end
+
+  defp add_tracing_information_to_all(stream),
+    do: Stream.map(stream, &add_tracing_information_to_meta/1)
+
+  defp add_tracing_information_to_meta(%Changeset{} = changeset) do
     meta = Changeset.get_field(changeset, :meta, %{})
 
     new_meta =
@@ -252,22 +263,22 @@ defmodule OpentelemetryOban do
     Changeset.change(changeset, %{meta: new_meta})
   end
 
-  defp with_send_span({name, attributes}, insert, record) do
+  defp add_tracing_information_to_meta(not_a_changeset), do: not_a_changeset
+
+  defp inserted_job({:ok, job}), do: job
+  defp inserted_job(_not_inserted), do: nil
+
+  defp with_send_span({name, attributes}, insert) do
     OpenTelemetry.Tracer.with_span name, attributes: attributes, kind: :producer do
       ctx = OpenTelemetry.Tracer.current_span_ctx()
 
-      result =
-        try do
-          insert.()
-        catch
-          kind, reason ->
-            stacktrace = __STACKTRACE__
-            SendSpan.safely(fn -> SendSpan.record_exception(ctx, kind, reason, stacktrace) end)
-            :erlang.raise(kind, reason, stacktrace)
-        end
-
-      SendSpan.safely(fn -> record.(ctx, result) end)
-      result
+      try do
+        insert.(ctx)
+      catch
+        kind, reason ->
+          SendSpan.record_exception(ctx, kind, reason, __STACKTRACE__)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
     end
   end
 end

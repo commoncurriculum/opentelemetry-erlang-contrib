@@ -531,6 +531,42 @@ defmodule OpentelemetryObanTest do
     assert first_process_trace_id != second_process_trace_id
   end
 
+  test "OpentelemetryOban.insert/2 and insert!/2 take a changeset and options, as Oban's do" do
+    OpenTelemetry.Tracer.with_span "caller" do
+      assert {:ok, %Oban.Job{} = job} = OpentelemetryOban.insert(TestJob.new(%{}), timeout: 5_000)
+      assert %Oban.Job{} = job! = OpentelemetryOban.insert!(TestJob.new(%{}), timeout: 5_000)
+      assert is_binary(job.meta["traceparent"])
+      assert is_binary(job!.meta["traceparent"])
+    end
+
+    assert_receive {:span, span(name: "send TestJob")}
+    assert_receive {:span, span(name: "send TestJob")}
+  end
+
+  test "OpentelemetryOban.insert_all/1 inserts a stream, evaluating it once, with trace context" do
+    test_pid = self()
+
+    stream =
+      Stream.map(1..2, fn _ ->
+        send(test_pid, :evaluated)
+        TestJob.new(%{})
+      end)
+
+    jobs =
+      OpenTelemetry.Tracer.with_span "caller" do
+        OpentelemetryOban.insert_all(stream)
+      end
+
+    assert [%Oban.Job{}, %Oban.Job{}] = jobs
+    assert Enum.all?(jobs, &is_binary(&1.meta["traceparent"]))
+    assert_received :evaluated
+    assert_received :evaluated
+    refute_received :evaluated
+
+    assert_receive {:span, span(name: "send TestJob", attributes: attributes)}
+    assert %{"messaging.batch.message_count": 2} = :otel_attributes.map(attributes)
+  end
+
   test "works with Oban.Testing.perform_job helper function" do
     Oban.Testing.perform_job(TestJob, %{}, repo: TestRepo)
 

@@ -65,6 +65,12 @@
     inserted, and updates the span name to match them, as the `insert: []` handler does.
   * A failure while recording a wrapper's span is logged as a warning instead of raising after
     the job was inserted, as the `insert: []` handler already did.
+  * `OpentelemetryOban.insert/2` and `OpentelemetryOban.insert!/2` take `(changeset, opts)`, and
+    `OpentelemetryOban.insert_all` takes a stream, a function, or a `%{changesets: ...}` wrapper of
+    either, as the `Oban` functions do. They raised `FunctionClauseError`. A stream is evaluated
+    once, by Oban.
+  * An `insert_all` given `%{changesets: list}` is named and counted before the insert on both
+    paths, so one that raises records the same span either way.
 
 ### Fixed
 
