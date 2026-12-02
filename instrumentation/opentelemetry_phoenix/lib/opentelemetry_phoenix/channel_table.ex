@@ -41,9 +41,6 @@ defmodule OpentelemetryPhoenix.ChannelTable do
   def handle_cast(_message, state), do: {:noreply, state}
 
   @impl GenServer
-  def handle_call(_message, _from, state), do: {:reply, :ok, state}
-
-  @impl GenServer
   def handle_info({:DOWN, _ref, :process, channel_pid, _reason}, state) do
     :ets.delete(__MODULE__, channel_pid)
     {:noreply, state}

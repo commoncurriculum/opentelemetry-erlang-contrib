@@ -59,6 +59,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     ])
 
     {:ok, _} = Application.ensure_all_started(:opentelemetry_experimental)
+    await_reader()
 
     on_exit(fn ->
       :ok = Application.stop(:opentelemetry_experimental)
@@ -164,7 +165,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(%{}) == %{}
   end
 
-  test "a stray message, cast or call leaves the counter running and counting" do
+  test "a stray message or cast leaves the counter running and counting" do
     {:ok, _reply, _socket} =
       UserSocket
       |> socket(nil, %{})
@@ -177,7 +178,6 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
       send(counter, {:DOWN, make_ref(), :process, :not_a_pid, :normal})
       GenServer.cast(ChannelTable, :stray)
       GenServer.cast(ChannelTable, {:joined, :not_a_pid})
-      assert GenServer.call(ChannelTable, :stray) == :ok
     end
 
     assert Process.whereis(ChannelTable) == counter
@@ -241,6 +241,22 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
              {:"phoenix.channel.count", []},
              {:"phoenix.socket.connection.count", []}
            ]
+  end
+
+  # otel_metric_reader registers with the meter server in handle_continue, and callbacks registered
+  # before it does are never attached to it.
+  defp await_reader(attempts \\ 100) do
+    cond do
+      :otel_meter_server.get_readers() != [] ->
+        :ok
+
+      attempts == 0 ->
+        flunk("the metric reader never registered with the meter server")
+
+      true ->
+        Process.sleep(10)
+        await_reader(attempts - 1)
+    end
   end
 
   defp handler_ids(event), do: event |> :telemetry.list_handlers() |> Enum.map(& &1.id)
