@@ -14,8 +14,8 @@ mode(#{opt_out_attrs := OptOut, query_sanitization := Sanitize}) ->
     end.
 
 %% A SQL statement's attributes for the span and its duration measurement: db.query.summary and
-%% db.collection.name, which is Source, or without one the statement's target when it names only
-%% one; and for the span alone db.query.text, as Mode says.
+%% db.collection.name, which is the statement's target as written there when it names exactly one,
+%% else Source; and for the span alone db.query.text, as Mode says.
 -spec attributes(iodata(), binary() | nil | undefined, disabled | plain | obfuscated,
                  postgresql | clickhouse) -> {map(), map()}.
 attributes(Statement, Source, Mode, Database) ->
@@ -25,8 +25,8 @@ attributes(Statement, Source, Mode, Database) ->
                  clickhouse -> otel_db_lexer_ch:tokens(Sql)
              end,
     {Summary, Targets} = otel_db_summary:summary(Tokens),
-    Collection = case {Source, Targets} of
-                     {_, [Target]} when Source =:= nil; Source =:= undefined -> Target;
+    Collection = case Targets of
+                     [Target] -> Target;
                      _ -> Source
                  end,
     {maybe_put('db.query.summary', Summary, maybe_put('db.collection.name', Collection, #{})),

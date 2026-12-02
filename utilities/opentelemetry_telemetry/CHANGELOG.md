@@ -43,9 +43,9 @@
   `extract(…)`, `trim(…)` or `IS DISTINCT FROM` and ClickHouse `ARRAY JOIN` name no table, and
   `TRUNCATE a, b`, `DROP TABLE a, b`, `CREATE INDEX … ON t`, `DELETE … USING` and `CALL p` name
   their targets.
-* `db.collection.name` is the caller's source when there is one, so a statement naming several
-  tables still gets it; without a source it is the statement's target when it names exactly one,
-  as before (`SELECT dummy FROM system.one` gives `system.one`). The lexer is `otel_db_lexer` with `otel_db_lexer_pg` and
+* `db.collection.name` is the statement's target when it names exactly one, as before
+  (`SELECT dummy FROM system.one` gives `system.one`, whatever the source); otherwise it is the
+  caller's source, so a statement naming several tables now gets one too. The lexer is `otel_db_lexer` with `otel_db_lexer_pg` and
   `otel_db_lexer_ch`, and the summary is `otel_db_summary`; `otel_db_query_text:sql/3` and
   `summary/2` are gone.
 

@@ -497,7 +497,7 @@ defmodule OtelDbQueryTextTest do
     end
   end
 
-  test "the collection is the source, or without one the statement's only target" do
+  test "the collection is the statement's only target, else the source" do
     assert :otel_db_query_text.attributes(
              "SELECT * FROM users WHERE id = 1",
              "users",
@@ -508,7 +508,10 @@ defmodule OtelDbQueryTextTest do
               %{"db.query.text": "SELECT * FROM users WHERE id = ?"}}
 
     assert outputs(~s(SELECT * FROM "other"."users"), :postgresql, "users") ==
-             [~s(SELECT * FROM "other"."users"), "SELECT other.users", "users"]
+             [~s(SELECT * FROM "other"."users"), "SELECT other.users", "other.users"]
+
+    assert outputs(~s(SELECT s0."dummy" FROM "system"."one" AS s0), :clickhouse, "one") ==
+             [~s(SELECT s0."dummy" FROM "system"."one" AS s0), "SELECT system.one", "system.one"]
 
     assert outputs("SELECT * FROM a JOIN b ON a.id = b.id", :postgresql, "a") ==
              ["SELECT * FROM a JOIN b ON a.id = b.id", "SELECT a b", "a"]
