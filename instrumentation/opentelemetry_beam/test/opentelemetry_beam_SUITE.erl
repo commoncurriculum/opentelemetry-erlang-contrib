@@ -188,7 +188,7 @@ busy_port(_Config) ->
     Port = receive {port, P} -> P end,
     {Attributes, _} = receive_span(<<"beam.process.busy_port">>),
     exit(Pid, kill),
-    catch port_close(Port),
+    try port_close(Port) catch error:badarg -> ok end,
     stop_system_monitor(busy_port),
     ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_busy_port">>,
                    'beam.port.name' := <<"sleep 30">>},
@@ -197,8 +197,8 @@ busy_port(_Config) ->
     ok.
 
 long_message_queue(_Config) ->
-    case catch erlang:system_monitor(self(), [{long_message_queue, {1, 2}}]) of
-        {'EXIT', {badarg, _}} ->
+    case try erlang:system_monitor(self(), [{long_message_queue, {1, 2}}]) catch error:badarg -> unsupported end of
+        unsupported ->
             {skip, long_message_queue_unsupported};
         _ ->
             erlang:system_monitor(undefined),
