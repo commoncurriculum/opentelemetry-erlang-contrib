@@ -31,6 +31,7 @@ all() ->
         depends_on_runtime_tools,
         metrics_survive_the_scheduler_server_being_down,
         metrics_survive_the_msacc_server_being_down,
+        msacc_skips_thread_types_it_has_no_instrument_for,
         monitor_keeps_up_with_many_subjects,
         a_max_heap_size_outside_the_vm_range_is_ignored_with_a_warning
     ].
@@ -364,6 +365,14 @@ metrics_survive_the_msacc_server_being_down(_Config) ->
         erlang:system_flag(microstate_accounting, false),
         {ok, _} = supervisor:restart_child(opentelemetry_beam_sup, opentelemetry_beam_msacc)
     end.
+
+msacc_skips_thread_types_it_has_no_instrument_for(_Config) ->
+    Second = erlang:convert_time_unit(1, second, perf_counter),
+    ?assertEqual([{'beam.cpu.scheduler.time',
+                   [{2.0, #{'beam.cpu.logical_number' => 1, 'beam.cpu.work' => emulator}}]}],
+                 opentelemetry_beam_metrics:msacc_observations(
+                   #{{scheduler, 1, emulator} => 2 * Second,
+                     {opentelemetry_beam_future_thread_type, 1, emulator} => Second})).
 
 depends_on_runtime_tools(_Config) ->
     {ok, Apps} = application:get_key(opentelemetry_beam, applications),

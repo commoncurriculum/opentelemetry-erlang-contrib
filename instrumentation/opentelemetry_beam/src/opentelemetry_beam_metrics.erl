@@ -10,6 +10,10 @@
 -export([setup/0, setup/1]).
 -ignore_xref([setup/0, setup/1, setup/2]).
 
+-ifdef(TEST).
+-export([msacc_observations/1]).
+-endif.
+
 -include_lib("opentelemetry_api_experimental/include/otel_meter.hrl").
 
 %%%===================================================================
@@ -476,14 +480,29 @@ vm_memory_gauges(_) ->
        {memory_other(Data), #{'beam.memory.type' => other}}]}].
 
 vm_msacc_counters(_) ->
+    msacc_observations(opentelemetry_beam_msacc:counters()).
+
+%% A thread type a later VM adds has no instrument and is skipped.
+msacc_observations(Counters) ->
     SecondAsPerfCounter = erlang:convert_time_unit(1, second, perf_counter),
     ByMetric =
         maps:fold(
           fun({Type, Id, Counter}, Value, Acc) ->
-                  MetricName = binary_to_existing_atom(
-                                 <<"beam.cpu.", (atom_to_binary(Type))/binary, ".time">>),
-                  Point = {Value / SecondAsPerfCounter,
-                           #{'beam.cpu.logical_number' => Id, 'beam.cpu.work' => Counter}},
-                  maps:update_with(MetricName, fun(Points) -> [Point | Points] end, [Point], Acc)
-          end, #{}, opentelemetry_beam_msacc:counters()),
+                  case msacc_metric_name(Type) of
+                      undefined ->
+                          Acc;
+                      MetricName ->
+                          Point = {Value / SecondAsPerfCounter,
+                                   #{'beam.cpu.logical_number' => Id, 'beam.cpu.work' => Counter}},
+                          maps:update_with(MetricName, fun(Points) -> [Point | Points] end, [Point], Acc)
+                  end
+          end, #{}, Counters),
     maps:to_list(ByMetric).
+
+msacc_metric_name(async) -> 'beam.cpu.async.time';
+msacc_metric_name(aux) -> 'beam.cpu.aux.time';
+msacc_metric_name(dirty_cpu_scheduler) -> 'beam.cpu.dirty_cpu_scheduler.time';
+msacc_metric_name(dirty_io_scheduler) -> 'beam.cpu.dirty_io_scheduler.time';
+msacc_metric_name(poll) -> 'beam.cpu.poll.time';
+msacc_metric_name(scheduler) -> 'beam.cpu.scheduler.time';
+msacc_metric_name(_) -> undefined.
