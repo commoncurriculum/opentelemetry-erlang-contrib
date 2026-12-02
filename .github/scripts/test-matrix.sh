@@ -1,24 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ $# -lt 1 ]; then
+usage() {
   echo "usage: $0 elixir|erlang [FROM TO]" >&2
   exit 2
-fi
+}
+case "${1:-}" in
+  elixir) manifest='mix.exs' ;;
+  erlang) manifest='src/*.app.src' ;;
+  *) usage ;;
+esac
 kind=$1
 shift
-scripts=$(dirname "$0")
+[ $# -eq 0 ] || [ $# -eq 2 ] || usage
 workflow=.github/workflows/$kind.yml
 config=.github/$kind-test-matrix.json
 
-packages=$("$scripts/packages.sh" "$kind" | jq -cRn '[inputs | split("/") | {package: .[1], dir: join("/")}]')
-selected=$("$scripts/changed-packages.sh" "$kind" "$@")
+shopt -s nullglob
+packages=$(
+  for path in {instrumentation,utilities,propagators}/*/$manifest; do
+    cut -d/ -f1,2 <<<"$path"
+  done | sort -u | jq -cRn '[inputs | split("/") | {package: .[1], dir: join("/")}]'
+)
+if [ $# -eq 2 ]; then
+  changed=$(git diff --name-only --no-renames "$1" "$2" | jq -cRn '[inputs]')
+else
+  changed=null
+fi
 jobs=$(ruby -ryaml -rjson -e 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0]))["jobs"])' "$workflow")
 
 result=$(
   jq -cn \
     --argjson packages "$packages" \
-    --argjson selected "$selected" \
+    --argjson changed "$changed" \
+    --arg kind "$kind" \
     --argjson jobs "$jobs" \
     --slurpfile config "$config" \
     --arg config_path "$config" \
@@ -39,6 +54,10 @@ result=$(
     | ($config.package_defaults // {}) as $defaults
     | ($config.packages // {}) as $options
     | ($packages | map(.package)) as $names
+    | (if $changed == null or any($changed[]; test("^\\.github/(workflows/\($kind)\\.yml|\($kind)-test-matrix\\.json|scripts/)"))
+       then $names
+       else [$packages[] | . as $p | select(any($changed[]; startswith($p.dir + "/"))) | .package]
+       end) as $selected
     | [$jobs | to_entries[] | select(.value.env.app != null) | {
         job: .key,
         package: .value.env.app,

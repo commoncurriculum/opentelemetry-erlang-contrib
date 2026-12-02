@@ -35,10 +35,9 @@
 
 - [ ] Label created (maintainers)
 - [ ] [labeler.yml](https://github.com/open-telemetry/opentelemetry-erlang-contrib/blob/main/.github/labeler.yml) updated
-- [ ] CI
-  - [ ] Elixir or Erlang language file is updated
-  - [ ] Test strategy should use the matrix strategy with all supported language/OTP combinations
-  - [ ] The job is scoped to only run for relevant code changes
+- [ ] CI (see [CONTRIBUTING.md](https://github.com/open-telemetry/opentelemetry-erlang-contrib/blob/main/CONTRIBUTING.md#ci))
+  - [ ] Options or variants, if any, are in the language's test matrix JSON
+  - [ ] A package that needs a service has its own job
 - [ ] [Codeowners](https://github.com/open-telemetry/opentelemetry-erlang-contrib/blob/main/CODEOWNERS) adds scoped ownership for project maintainers
 - [ ] License file (Apache2 - copyright to OpenTelemetry Authors)
 - [ ] All code complies with the [Otel Specification](https://github.com/open-telemetry/opentelemetry-specification/tree/main/specification) and Otel Semantic Conventions - [Trace](https://github.com/open-telemetry/opentelemetry-specification/tree/main/specification/trace/semantic_conventions) [Metrics](https://github.com/open-telemetry/opentelemetry-specification/tree/main/specification/metrics/semantic_conventions)
