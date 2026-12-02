@@ -43,8 +43,11 @@ large) is ignored with a warning; the other options still apply.
                       {long_message_queue, {1000, 10000}}, {max_heap_size_bytes, 800000000}]}
 ```
 
-The VM allows one system monitor per node, so this replaces any other monitor installed with
-`erlang:system_monitor/2`.
+The VM allows one system monitor per node. With any of the events above but `max_heap_size_bytes`
+configured, the application replaces a monitor installed with `erlang:system_monitor/2` while it
+runs and puts it back when it stops. `max_heap_size_bytes` alone leaves the system monitor
+untouched. The system monitor and `max_heap_size` the application puts back are the ones it found
+when it started, also after its monitor process was killed and restarted.
 
 After installing, setup the desired metrics in your application behaviour before your
 top-level supervisor starts. Make sure the API and SDK applications are started before
@@ -62,8 +65,8 @@ opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
 ...
 ```
 
-Once the opt-in is set up, the library keeps microstate accounting on: `setup/1`, the application
-starting and every collection turn it on, and the library never turns it off, also not when the
+Once the opt-in is set up, the library keeps microstate accounting on: `setup/1` and every
+collection turn it on, and the library never turns it off, also not when the
 application stops. Something else can still use `msacc:start/1`, `msacc:stop/0` or `msacc:reset/0`;
 after it turns accounting off, the next collection turns it back on. The `beam.cpu.*.time`
 counters never go backwards, also across a reset (`msacc:start/1` resets the VM's counters) or a

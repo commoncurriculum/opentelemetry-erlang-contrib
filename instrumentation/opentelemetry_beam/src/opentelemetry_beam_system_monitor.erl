@@ -4,14 +4,31 @@
 
 -include_lib("kernel/include/logger.hrl").
 
--export([start_link/1, options/0, check_max_heap_size/1, max_heap_size_filter/2]).
+-export([child_specs/0, start_link/3, max_heap_size_filter/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2]).
+
+-ifdef(TEST).
+-export([check_max_heap_size/1]).
+-endif.
 
 -define(REPEAT_AFTER_MS, 60000).
 -define(FILTER, opentelemetry_beam_max_heap_size).
 
-start_link(Options) ->
-    gen_server:start_link({local, ?MODULE}, ?MODULE, Options, []).
+%% The host's settings are read once, here, so a restarted server restores them and not the
+%% ones its killed predecessor installed.
+child_specs() ->
+    {MaxHeapSize, Events} = lists:partition(fun({Key, _}) -> Key =:= max_heap_size;
+                                               (_) -> false
+                                            end, options()),
+    Host = maps:from_list([{system_monitor, erlang:system_monitor()} || Events =/= []] ++
+                          [{max_heap_size, erlang:system_info(max_heap_size)} || MaxHeapSize =/= []]),
+    case map_size(Host) of
+        0 -> [];
+        _ -> [#{id => ?MODULE, start => {?MODULE, start_link, [Events, MaxHeapSize, Host]}}]
+    end.
+
+start_link(Events, MaxHeapSize, Host) ->
+    gen_server:start_link({local, ?MODULE}, ?MODULE, {Events, MaxHeapSize, Host}, []).
 
 options() ->
     lists:flatmap(fun option/1, [large_heap_bytes, long_gc_ms, long_schedule_ms,
@@ -86,14 +103,16 @@ check_max_heap_size(Words) ->
     end.
 
 %% The VM allows one system monitor per node, and it is cleared when this process exits.
-init(Options) ->
+init({Events, MaxHeapSize, Host}) ->
     process_flag(trap_exit, true),
-    MaxHeapSize = [Option || {max_heap_size, _} = Option <- Options],
-    install_system_monitor(Options -- MaxHeapSize),
+    install_system_monitor(Events),
+    install_max_heap_size(MaxHeapSize),
     erlang:send_after(?REPEAT_AFTER_MS, self(), forget_reported),
-    {ok, #{reported => #{}, max_heap_size => install_max_heap_size(MaxHeapSize)}}.
+    {ok, #{reported => #{}, host => Host}}.
 
 %% VMs before long_message_queue existed reject the whole option list.
+install_system_monitor([]) ->
+    ok;
 install_system_monitor(Options) ->
     try
         erlang:system_monitor(self(), Options)
@@ -108,12 +127,12 @@ install_system_monitor(Options) ->
 %% killed predecessor would make adding ours fail.
 install_max_heap_size([{max_heap_size, Words}]) ->
     _ = logger:remove_primary_filter(?FILTER),
-    Previous = erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
-                                                   include_shared_binaries => true}),
+    _ = erlang:system_flag(max_heap_size, #{size => Words, kill => false, error_logger => true,
+                                            include_shared_binaries => true}),
     _ = logger:add_primary_filter(?FILTER, {fun ?MODULE:max_heap_size_filter/2, {self(), Words}}),
-    Previous;
+    ok;
 install_max_heap_size([]) ->
-    undefined.
+    ok.
 
 %% On a distributed node the report's arguments carry the node name after the pid.
 max_heap_size_filter(#{msg := {Format, [Pid | _]}}, {Server, Words}) when is_pid(Pid) ->
@@ -127,9 +146,26 @@ max_heap_size_filter(#{msg := {Format, [Pid | _]}}, {Server, Words}) when is_pid
 max_heap_size_filter(_, _) ->
     ignore.
 
-terminate(_Reason, #{max_heap_size := undefined}) ->
-    ok;
-terminate(_Reason, #{max_heap_size := Previous}) ->
+terminate(_Reason, #{host := Host}) ->
+    maps:foreach(fun restore/2, Host).
+
+%% A monitor installed after ours is left alone. A host monitor whose process has exited is not
+%% restored.
+restore(system_monitor, Previous) ->
+    Self = self(),
+    case erlang:system_monitor() of
+        {Self, _} ->
+            try erlang:system_monitor(Previous) of
+                _ -> ok
+            catch
+                error:badarg ->
+                    _ = erlang:system_monitor(undefined),
+                    ok
+            end;
+        _ ->
+            ok
+    end;
+restore(max_heap_size, Previous) ->
     _ = erlang:system_flag(max_heap_size, Previous),
     _ = logger:remove_primary_filter(?FILTER),
     ok.

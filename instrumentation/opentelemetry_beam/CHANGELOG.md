@@ -15,14 +15,18 @@
 * Depends on `runtime_tools`, which provides the `scheduler` and `msacc` modules.
 * `beam.process.context_switches` is a counter read from `erlang:statistics(context_switches)`.
   It read `erlang:system_info(context_switches)`, which does not exist, so it was never reported.
-* With the `msacc` opt-in set up, the library keeps microstate accounting on: `setup/1`, the
-  application starting and every collection turn it on, and it never turns it off. The
-  `beam.cpu.*.time` counters are totals kept with the registered callback: they never go
-  backwards when something resets the VM's counters (`msacc:start/1`, `msacc:reset/0`) or the
-  application restarts.
+* With the `msacc` opt-in set up, the library keeps microstate accounting on: `setup/1` and
+  every collection turn it on, and it never turns it off. The `beam.cpu.*.time` counters are
+  totals kept with the registered callback: they never go backwards when something resets the
+  VM's counters (`msacc:start/1`, `msacc:reset/0`) or the application restarts. A collection that
+  sees some threads reset and others not yet counts each thread on its own.
 * A `max_heap_size_bytes` the VM rejects as a maximum heap size is ignored with a warning instead
   of stopping the application. So is one under one word, which the VM would take as no limit and
   lift a `+hmax`.
+* `max_heap_size_bytes` alone no longer installs an empty system monitor, which cleared the
+  host's. With other events configured, the host's system monitor is put back when the
+  application stops. The host's system monitor and `max_heap_size` are read once, so they are
+  put back also after the monitor process was killed and restarted.
 * Memory attributes use `beam.memory.type` (`system`, `processes`, `atom`, `binary`, `code`,
   `ets`, `other`) and `beam.memory.state` (`used`, `free`) instead of the bare `kind` and
   `usage` keys.

@@ -11,8 +11,6 @@
 -export([gains/2, observations/1]).
 -endif.
 
--define(OPT_IN, msacc_opt_in).
-
 -type key() :: {Type :: atom(), Id :: non_neg_integer(), State :: atom()}.
 -opaque collector() :: {#{key() => pos_integer()}, PreviousSample :: atomics:atomics_ref(),
                         Totals :: atomics:atomics_ref()}.
@@ -20,7 +18,6 @@
 setup(Meter) ->
     case msacc:available() of
         true ->
-            ok = application:set_env(opentelemetry_beam, ?OPT_IN, true),
             keep_accounting_on(),
             Instruments = [otel_meter:create_observable_counter(
                              Meter, Name, #{description => Description, unit => 's'})
@@ -35,10 +32,6 @@ start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 init([]) ->
-    case application:get_env(opentelemetry_beam, ?OPT_IN, false) of
-        true -> keep_accounting_on();
-        false -> ok
-    end,
     {ok, undefined}.
 
 handle_call({totals, {Index, PreviousSample, Totals}}, _From, State) ->
@@ -80,11 +73,17 @@ totals(Collector) ->
         exit:_ -> #{}
     end.
 
-%% msacc:start/1 and msacc:reset/0 zero every counter at once, so one counter below its previous
-%% value means all of them restarted from zero.
+%% msacc:start/1 and msacc:reset/0 ask each thread to zero its counters, so a thread's counters
+%% restart from zero together but threads restart one after another. One counter of a thread below
+%% its previous value means all of that thread's counters restarted.
 gains(Previous, Sample) ->
-    Reset = lists:any(fun({Key, Value}) -> Value < maps:get(Key, Previous, 0) end, maps:to_list(Sample)),
-    maps:map(fun(_Key, Value) when Reset -> Value;
+    Reset = maps:fold(fun({Type, Id, _} = Key, Value, Acc) ->
+                              case Value < maps:get(Key, Previous, 0) of
+                                  true -> Acc#{{Type, Id} => true};
+                                  false -> Acc
+                              end
+                      end, #{}, Sample),
+    maps:map(fun({Type, Id, _}, Value) when is_map_key({Type, Id}, Reset) -> Value;
                 (Key, Value) -> Value - maps:get(Key, Previous, 0)
              end, Sample).
 
