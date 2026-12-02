@@ -6,7 +6,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
   require Record
 
   alias OpentelemetryPhoenix.ChannelMetrics
-  alias OpentelemetryPhoenix.ChannelTable
+  alias OpentelemetryPhoenix.JoinedChannels
 
   for name <- [:metric, :sum, :datapoint, :histogram, :histogram_datapoint] do
     Record.defrecord(
@@ -122,7 +122,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
            }
   end
 
-  test "a restart of the process that counts channels keeps counting the channels still joined" do
+  test "a restart of the JoinedChannels server keeps counting the channels still joined" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
@@ -131,7 +131,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     Process.unlink(socket.channel_pid)
     monitor = Process.monitor(socket.channel_pid)
 
-    restart_counter(fn -> :ok end)
+    restart_server(fn -> :ok end)
 
     refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 200
     assert counts() == expected_counts(1)
@@ -143,9 +143,9 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(%{}) == %{}
   end
 
-  test "a channel that joins while the process that counts channels restarts is counted" do
+  test "a channel that joins while the JoinedChannels server restarts is counted" do
     socket =
-      restart_counter(fn ->
+      restart_server(fn ->
         {:ok, _reply, socket} =
           UserSocket
           |> socket(nil, %{})
@@ -165,22 +165,42 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(%{}) == %{}
   end
 
-  test "a stray message or cast leaves the counter running and counting" do
+  test "stray calls, casts and messages in quick succession leave the JoinedChannels server running and counting" do
     {:ok, _reply, _socket} =
       UserSocket
       |> socket(nil, %{})
       |> subscribe_and_join(RoomChannel, "room:1")
 
-    counter = Process.whereis(ChannelTable)
+    server = Process.whereis(JoinedChannels)
 
-    for _ <- 1..5 do
-      send(counter, :stray)
-      send(counter, {:DOWN, make_ref(), :process, :not_a_pid, :normal})
-      GenServer.cast(ChannelTable, :stray)
-      GenServer.cast(ChannelTable, {:joined, :not_a_pid})
+    for _ <- 1..20 do
+      catch_exit(GenServer.call(JoinedChannels, :stray, 0))
+      GenServer.cast(JoinedChannels, :stray)
+      GenServer.cast(JoinedChannels, {:joined, :not_a_pid})
+      send(server, :stray)
     end
 
-    assert Process.whereis(ChannelTable) == counter
+    :sys.get_state(JoinedChannels)
+
+    assert Process.whereis(JoinedChannels) == server
+    assert counts() == expected_counts(1)
+  end
+
+  test "a code change of the application's supervisor, as a relup runs it, keeps the table and keeps counting" do
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    supervisor = Process.whereis(OpentelemetryPhoenix.Application)
+
+    for _ <- 1..2 do
+      :ok = :sys.suspend(supervisor)
+      assert :sys.change_code(supervisor, OpentelemetryPhoenix.Application, nil, nil) == :ok
+      :ok = :sys.resume(supervisor)
+    end
+
+    assert Process.whereis(OpentelemetryPhoenix.Application) == supervisor
     assert counts() == expected_counts(1)
   end
 
@@ -201,9 +221,9 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert counts() == expected_counts(1)
   end
 
-  test "a channel that joins and leaves while the counter is down leaves no row once it restarts" do
+  test "a channel that joins and leaves while the JoinedChannels server is down leaves no row once it restarts" do
     channel_pid =
-      restart_counter(fn ->
+      restart_server(fn ->
         {:ok, _reply, socket} =
           UserSocket
           |> socket(nil, %{})
@@ -214,20 +234,20 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
         ref = leave(socket)
         assert_reply(ref, :ok)
         assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
-        assert :ets.member(ChannelTable, socket.channel_pid)
+        assert :ets.member(JoinedChannels, socket.channel_pid)
         socket.channel_pid
       end)
 
-    :sys.get_state(ChannelTable)
+    :sys.get_state(JoinedChannels)
 
-    refute :ets.member(ChannelTable, channel_pid)
-    assert ChannelTable.rows() == []
+    refute :ets.member(JoinedChannels, channel_pid)
+    assert JoinedChannels.list() == []
   end
 
   test "once the table is gone, joins are ignored, the handler stays attached and observe reports nothing" do
     restart_application_on_exit()
     :ok = Application.stop(:opentelemetry_phoenix)
-    assert :ets.info(ChannelTable) == :undefined
+    assert :ets.info(JoinedChannels) == :undefined
 
     {:ok, _reply, socket} =
       UserSocket
@@ -245,7 +265,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
 
   # otel_metric_reader registers with the meter server in handle_continue, and callbacks registered
   # before it does are never attached to it.
-  defp await_reader(attempts \\ 100) do
+  defp await_reader(attempts \\ 500) do
     cond do
       :otel_meter_server.get_readers() != [] ->
         :ok
@@ -268,20 +288,20 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     end)
   end
 
-  defp restart_counter(while_down) do
+  defp restart_server(while_down) do
     restart_application_on_exit()
     supervisor = Process.whereis(OpentelemetryPhoenix.Application)
-    counter = Process.whereis(ChannelTable)
-    counter_monitor = Process.monitor(counter)
+    server = Process.whereis(JoinedChannels)
+    server_monitor = Process.monitor(server)
 
     :sys.suspend(supervisor)
-    Process.exit(counter, :kill)
-    assert_receive {:DOWN, ^counter_monitor, :process, _pid, :killed}
+    Process.exit(server, :kill)
+    assert_receive {:DOWN, ^server_monitor, :process, _pid, :killed}
     result = while_down.()
     :sys.resume(supervisor)
 
     assert %{active: 1} = Supervisor.count_children(supervisor)
-    refute Process.whereis(ChannelTable) in [nil, counter]
+    refute Process.whereis(JoinedChannels) in [nil, server]
     result
   end
 
@@ -298,8 +318,8 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     Map.merge(receive_counts(:"phoenix.channel.count"), receive_counts(:"phoenix.socket.connection.count"))
   end
 
-  # A channel leaves the count once the counting process handles its DOWN.
-  defp await_counts(expected, attempts \\ 50) do
+  # A channel leaves the count once the JoinedChannels server handles its DOWN.
+  defp await_counts(expected, attempts \\ 250) do
     counts = counts()
 
     if counts == expected or attempts == 0 do
@@ -317,7 +337,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
         |> Enum.reject(&(datapoint(&1, :value) == 0))
         |> Map.new(&{{name, datapoint(&1, :attributes)}, datapoint(&1, :value)})
     after
-      1_000 -> flunk("no #{name}")
+      5_000 -> flunk("no #{name}")
     end
   end
 end

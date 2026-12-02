@@ -4,13 +4,15 @@
 
 ### Bug Fixes
 
-* A crash of the process that counts joined channels no longer kills every joined channel. Channels
-  were linked to a Registry; they are now monitored by a server. The channels it counts live in a table
-  owned by the application's supervisor, so after a restart the server monitors them again and
+* A crash of the process that tracks joined channels no longer kills every joined channel. Channels
+  were linked to a Registry; they are now monitored by a server. Their rows live in a table the
+  application creates when it starts, so a restarted server monitors them again and
   `phoenix.channel.count` and `phoenix.socket.connection.count` keep counting every channel still
-  joined, including one that joined while the server was down. The server ignores any message it
-  does not expect, and the `channel_joined` and `channel_handled_in` handlers ignore events whose
-  socket lacks the fields they read, so neither crashes the server nor detaches a handler.
+  joined, including one that joined while the server was down. The server ignores any call, cast or
+  message it does not expect, so none of them can crash it and use up its supervisor's restart
+  intensity. The `channel_joined` and `channel_handled_in` handlers ignore events whose socket lacks
+  the fields they read, and joins while the application is stopped go uncounted, so neither handler
+  raises and gets detached.
 
 * `setup/1` can now be called once per endpoint. The endpoint handler was
   attached under an id that did not vary with `:endpoint_prefix`, so
@@ -58,7 +60,7 @@
   them, by `phoenix.socket` and `phoenix.channel`), and the
   `phoenix.channel.handle_in.duration` histogram (seconds, by `phoenix.socket`,
   `phoenix.channel` and `phoenix.channel.event`). The library now has an application,
-  which supervises the `Registry` that tracks joined channels.
+  which supervises the server that tracks joined channels.
 
 ## 2.0.0
 

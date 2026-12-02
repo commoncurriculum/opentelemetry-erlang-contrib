@@ -6,7 +6,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
 
   alias OpenTelemetryAPIExperimental.Histogram
   alias OpenTelemetryAPIExperimental.ObservableUpDownCounter
-  alias OpentelemetryPhoenix.ChannelTable
+  alias OpentelemetryPhoenix.JoinedChannels
 
   @channel_count :"phoenix.channel.count"
   @socket_count :"phoenix.socket.connection.count"
@@ -78,7 +78,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
         %{result: :ok, socket: %{handler: handler, channel: channel, transport_pid: transport_pid}},
         _config
       ) do
-    ChannelTable.track(handler, channel, transport_pid)
+    JoinedChannels.track(handler, channel, transport_pid)
   end
 
   def handle_channel_joined(_event, _measurements, _meta, _config), do: :ok
@@ -104,7 +104,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   def handle_channel_handled_in(_event, _measurements, _meta, _config), do: :ok
 
   def observe(_args) do
-    channels = ChannelTable.rows()
+    channels = JoinedChannels.list()
 
     channel_counts =
       channels
