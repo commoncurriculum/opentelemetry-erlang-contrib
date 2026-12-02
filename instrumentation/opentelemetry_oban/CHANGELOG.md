@@ -10,6 +10,29 @@
   batch is `send <worker>` when every job has the same worker, and `send` otherwise.
 * Plugin spans are `internal` and carry `messaging.system.name: oban`, like the engine, notifier and
   peer spans, so every span of Oban's own machinery shares one kind and system.
+* Spans use `messaging.system.name` instead of `messaging.system`, which semantic conventions
+  deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
+* `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
+  `send` and `process` spans. It was an integer.
+* `send` spans record a failed insert the same way through the wrappers and `insert: []`: error
+  status and `error.type`, which is `Ecto.InvalidChangesetError` for an invalid changeset,
+  `_OTHER` for any other rejection, or the module of a raised exception, which also gets an
+  exception event.
+* `OpentelemetryOban.insert!` raises after its span ends, as `Oban.insert!` does, so a rejected
+  insert records no exception event.
+* `OpentelemetryOban.insert_all` names its span and sets `messaging.batch.message_count` from the
+  jobs inserted.
+* The wrappers take what Oban's functions take: `insert/2` and `insert!/2` take
+  `(changeset, opts)`, and `insert_all` takes streams, functions and `%{changesets: ...}`. A stream
+  is evaluated once, by Oban.
+* Emit plugin module names in their short form, without the BEAM-internal
+  `Elixir.` prefix. Both the `oban.plugin` attribute and the plugin span name
+  carried the module in a form the exporter renders as `"Elixir.Oban.Plugins.Cron"`.
+  The [Configuration Options](../../docs/reference/configuration-options.md)
+  reference requires the short form, and Oban itself already stores `worker` that
+  way, so the attribute is now `"Oban.Plugins.Cron"` and the span name is now
+  `"Oban.Plugins.Cron process"`. Consumers filtering on the prefixed attribute or
+  grouping on the prefixed span name must be updated.
 
 ### Added
 
@@ -37,24 +60,6 @@
   none waiting; `oban.queue.paused` when every node running it has it paused). Only the
   instance's leader reports. A failed read reports nothing for that export instead of crashing
   the metric reader. Needs the optional `:oban_met` dependency.
-
-### Changed
-
-* Spans use `messaging.system.name` instead of `messaging.system`, which semantic conventions
-  deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
-* `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
-  `send` and `process` spans. It was an integer.
-* `send` spans record a failed insert the same way through the wrappers and `insert: []`: error
-  status and `error.type`, which is `Ecto.InvalidChangesetError` for an invalid changeset,
-  `_OTHER` for any other rejection, or the module of a raised exception, which also gets an
-  exception event.
-* `OpentelemetryOban.insert!` raises after its span ends, as `Oban.insert!` does, so a rejected
-  insert records no exception event.
-* `OpentelemetryOban.insert_all` names its span and sets `messaging.batch.message_count` from the
-  jobs inserted.
-* The wrappers take what Oban's functions take: `insert/2` and `insert!/2` take
-  `(changeset, opts)`, and `insert_all` takes streams, functions and `%{changesets: ...}`. A stream
-  is evaluated once, by Oban.
 
 ### Known limitations
 
@@ -130,17 +135,6 @@
   `OpentelemetryOban.JobHandler`. It matched on `:error`, an undocumented alias
   that Oban emits alongside `:reason`, so the handler would stop matching and
   crash if Oban ever dropped it.
-
-### Changed
-
-* Emit plugin module names in their short form, without the BEAM-internal
-  `Elixir.` prefix. Both the `oban.plugin` attribute and the plugin span name
-  carried the module in a form the exporter renders as `"Elixir.Oban.Plugins.Cron"`.
-  The [Configuration Options](../../docs/reference/configuration-options.md)
-  reference requires the short form, and Oban itself already stores `worker` that
-  way, so the attribute is now `"Oban.Plugins.Cron"` and the span name is now
-  `"Oban.Plugins.Cron process"`. Consumers filtering on the prefixed attribute or
-  grouping on the prefixed span name must be updated.
 
 ## 1.1.1
 
