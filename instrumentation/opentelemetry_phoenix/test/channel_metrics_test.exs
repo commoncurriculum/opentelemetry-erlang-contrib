@@ -71,7 +71,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     start_supervised!({Phoenix.PubSub, name: __MODULE__.PubSub})
     start_supervised!({Endpoint, pubsub_server: __MODULE__.PubSub, server: false})
 
-    OpentelemetryPhoenix.setup(adapter: :cowboy2, channel_events: ["heartbeat"])
+    OpentelemetryPhoenix.setup(adapter: :cowboy2)
 
     :ok
   end
@@ -95,38 +95,18 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(expected_counts(1)) == expected_counts(1)
   end
 
-  test "records phoenix.channel.handle_in.duration by a listed event's name and every other event as _OTHER" do
+  test "records phoenix.channel.handle_in.duration by socket, channel and the event's own name" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
       |> subscribe_and_join(RoomChannel, "room:1")
 
-    for event <- ["heartbeat", "heartbeat" | Enum.map(1..1_000, &"event:#{&1}")] do
+    for event <- ["heartbeat", "heartbeat", "event:42"] do
       ref = push(socket, event, %{})
       assert_reply(ref, :ok)
     end
 
-    assert handle_in_counts() == %{"heartbeat" => 2, "_OTHER" => 1_000}
-  end
-
-  test "a later setup/1 keeps the channel events of the first" do
-    OpentelemetryPhoenix.setup(
-      adapter: :cowboy2,
-      endpoint_prefix: [:second, :endpoint],
-      channel_events: ["event:1"]
-    )
-
-    {:ok, _reply, socket} =
-      UserSocket
-      |> socket(nil, %{})
-      |> subscribe_and_join(RoomChannel, "room:1")
-
-    for event <- ["heartbeat", "event:1"] do
-      ref = push(socket, event, %{})
-      assert_reply(ref, :ok)
-    end
-
-    assert handle_in_counts() == %{"heartbeat" => 1, "_OTHER" => 1}
+    assert handle_in_counts() == %{"heartbeat" => 2, "event:42" => 1}
   end
 
   test "a restart of the JoinedChannels server keeps counting the channels still joined" do

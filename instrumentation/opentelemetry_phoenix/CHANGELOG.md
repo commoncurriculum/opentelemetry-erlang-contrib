@@ -4,13 +4,6 @@
 
 ### Bug Fixes
 
-* `phoenix.channel.handle_in.duration` records `phoenix.channel.event` by name only for the events
-  listed in the new `channel_events` setup option, and records every other event as `"_OTHER"`, as
-  `http.request.method` does for unknown methods. The client names the event, so on a channel with
-  a catch-all `handle_in/3` every new name made a new data point, and with cumulative temporality
-  the SDK kept each one for good: a client could grow the application's memory without bound.
-  Pass `channel_events: ["heartbeat", ...]` to keep the per-event breakdown; it defaults to `[]`.
-
 * A crash of the process that tracks joined channels no longer kills every joined channel. Channels
   were linked to a Registry; they are now monitored by a server. Their rows live in a table the
   application creates when it starts, so a restarted server monitors them again and

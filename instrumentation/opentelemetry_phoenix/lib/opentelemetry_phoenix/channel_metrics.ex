@@ -31,7 +31,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     10
   ]
 
-  def setup(events) do
+  def setup do
     channel_count =
       ObservableUpDownCounter.create(@channel_count, %{
         unit: :"{channel}",
@@ -68,7 +68,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
       {__MODULE__, :channel_handled_in},
       [:phoenix, :channel_handled_in],
       &__MODULE__.handle_channel_handled_in/4,
-      MapSet.new(events)
+      %{}
     )
   end
 
@@ -87,7 +87,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
         _event,
         %{duration: duration},
         %{event: event, socket: %{handler: handler, channel: channel}},
-        events
+        _config
       )
       when is_integer(duration) do
     Histogram.record(
@@ -96,7 +96,7 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
       %{
         "phoenix.socket": inspect(handler),
         "phoenix.channel": inspect(channel),
-        "phoenix.channel.event": if(MapSet.member?(events, event), do: event, else: "_OTHER")
+        "phoenix.channel.event": event
       }
     )
   end
