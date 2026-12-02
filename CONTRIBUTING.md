@@ -15,13 +15,13 @@ make that happen.
 Every package directory under `instrumentation/`, `utilities/` and `propagators/` is tested by the `test` job
 in `.github/workflows/elixir.yml` (if it has a `mix.exs`) and `.github/workflows/erlang.yml` (if it has a
 `src/*.app.src`), on every OTP/Elixir version in `.github/elixir-test-matrix.json` or
-`.github/erlang-test-matrix.json`. A pull request runs only the packages it changes. A new package needs no CI
-change unless:
+`.github/erlang-test-matrix.json`. A pull request or push to `main` runs only the packages it changes; the weekly
+schedule and manual runs test every package. A job fails if its tests report no test run.
 
-- it needs non-default options or variants (e.g. a dependency version selected by an environment variable):
-  add them under `packages` in the matrix JSON;
-- it needs a service such as a database: give it its own job in `elixir.yml`, like `opentelemetry-postgrex`.
-  The `test` job skips any package that has its own job.
+A new package needs no CI change unless it needs something other than `package_defaults`: service containers
+(`services`, as in a workflow's `services:`), an environment (`env`), variants (`variants`, each with a
+`variant` name and its own `env`), other compile flags, or no tests (`tests: false`). Add those under `packages`
+in the matrix JSON.
 
 ### Test Matrix Updates
 

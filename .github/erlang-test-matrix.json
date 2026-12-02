@@ -3,10 +3,10 @@
   "rebar3_version": ["3.27.0"],
   "os": ["ubuntu-24.04"],
   "package_defaults": {
-    "command": "ct"
+    "command": "ct",
+    "tests": true
   },
   "packages": {
-    "otel_http": { "command": "eunit" },
-    "opentelemetry_process_propagator": { "command": "xref" }
+    "opentelemetry_process_propagator": { "command": "xref", "tests": false }
   }
 }

@@ -22,12 +22,16 @@ concurrency:
   group: ci-${{ github.head_ref || github.run_id }}-erlang
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test-matrix:
     runs-on: ubuntu-latest
     outputs:
-      generic: ${{ steps.matrix.outputs.generic }}
-      generic_count: ${{ steps.matrix.outputs.generic_count }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      count: ${{ steps.matrix.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,24 +41,21 @@ jobs:
         id: matrix
         env:
           EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" = pull_request ]; then
-            .github/scripts/test-matrix.sh erlang HEAD^1 HEAD
-          else
-            .github/scripts/test-matrix.sh erlang
-          fi | tee -a "$GITHUB_OUTPUT"
+          BEFORE: ${{ github.event.before }}
+        run: .github/scripts/test-matrix.sh erlang >> "$GITHUB_OUTPUT"
 
   test:
     needs: [test-matrix]
-    if: needs.test-matrix.outputs.generic_count != '0'
-    defaults:
-      run:
-        working-directory: ${{ matrix.dir }}
+    if: needs.test-matrix.outputs.count != '0'
     runs-on: ${{ matrix.os }}
-    name: ${{ matrix.package }} rebar3 ${{ matrix.command }} on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
+    name: ${{ matrix.package.name }} rebar3 ${{ matrix.package.command }} on OTP ${{ matrix.otp_version }} with Rebar3 ${{ matrix.rebar3_version }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.test-matrix.outputs.generic) }}
+      matrix: ${{ fromJSON(needs.test-matrix.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.package.dir }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,9 +69,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/rebar3/hex/hexpm/packages
-          key: ${{ runner.os }}-rebar3-hex-${{ matrix.package }}-${{ hashFiles(format('{0}/rebar.config', matrix.dir), format('{0}/rebar.lock', matrix.dir)) }}
-          restore-keys: ${{ runner.os }}-rebar3-hex-${{ matrix.package }}-
+          key: ${{ runner.os }}-rebar3-hex-${{ matrix.package.name }}-${{ hashFiles(format('{0}/rebar.config', matrix.package.dir), format('{0}/rebar.lock', matrix.package.dir)) }}
+          restore-keys: ${{ runner.os }}-rebar3-hex-${{ matrix.package.name }}-
       - name: Test
         env:
-          COMMAND: ${{ matrix.command }}
-        run: rebar3 "$COMMAND"
+          COMMAND: ${{ matrix.package.command }}
+          TESTS: ${{ matrix.package.tests }}
+        run: |
+          rebar3 "$COMMAND" 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if [ "$TESTS" = true ] && ! sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -qE '(All|Passed) [1-9][0-9]* tests'; then
+            echo "::error::rebar3 $COMMAND ran no tests"
+            exit 1
+          fi
