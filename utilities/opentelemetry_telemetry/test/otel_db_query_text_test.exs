@@ -141,7 +141,7 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated(
              "INSERT INTO t (a, b) SELECT * FROM format(CSV, 'a String, b String', 'y,hunter2')",
              :clickhouse
-           ) == "INSERT INTO t (a, b) SELECT * FROM format(CSV, ?, ?)"
+           ) == "INSERT INTO t (a, b) SELECT * FROM format(?, ?, ?)"
   end
 
   test "a heredoc in a ClickHouse INSERT before its data hides the rest, wherever it closes" do
@@ -228,6 +228,77 @@ defmodule OtelDbQueryTextTest do
     end
 
     assert obfuscated("UPDATE t SET b = 1 WHERE a = 2") == "UPDATE t SET b = ? WHERE a = ?"
+  end
+
+  test "SET ROLE, SESSION AUTHORIZATION and TIME ZONE hide their value" do
+    for {sql, text} <- [
+          {"SET ROLE postgres", "SET ROLE ?"},
+          {"SET SESSION AUTHORIZATION postgres", "SET SESSION AUTHORIZATION ?"},
+          {"SET TIME ZONE UTC", "SET TIME ?"}
+        ] do
+      assert obfuscated(sql) == text
+    end
+  end
+
+  test "a name update is not an UPDATE, so a configuration parameter SET after it is hidden" do
+    for {sql, text} <- [
+          {"ALTER FUNCTION update SET app.key = hunter2",
+           "ALTER FUNCTION update SET app.key = ?"},
+          {"ALTER FUNCTION s.update SET app.key = hunter2",
+           "ALTER FUNCTION s.update SET app.key = ?"},
+          {"ALTER FUNCTION update() SET app.key TO hunter2",
+           "ALTER FUNCTION update() SET app.key TO ?"},
+          {"ALTER ROLE update SET app.key = hunter2", "ALTER ROLE update SET app.key = ?"},
+          {"ALTER DATABASE update SET app.key = hunter2", "ALTER DATABASE update SET app.key = ?"}
+        ] do
+      assert obfuscated(sql) == text
+    end
+
+    for {sql, text} <- [
+          {"WITH x AS (UPDATE u SET a = b RETURNING *) UPDATE t SET b = c",
+           "WITH x AS (UPDATE u SET a = b RETURNING *) UPDATE t SET b = c"},
+          {"INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = EXCLUDED.b",
+           "INSERT INTO t (a) VALUES (?) ON CONFLICT (a) DO UPDATE SET b = EXCLUDED.b"},
+          {"MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET b = u.b",
+           "MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET b = u.b"}
+        ] do
+      assert obfuscated(sql) == text
+    end
+  end
+
+  test "every argument of a ClickHouse table function, engine or dictionary source is a value" do
+    for {sql, text} <- [
+          {"SELECT * FROM postgresql('localhost:5432', db, rv, postgres, hunter2)",
+           "SELECT * FROM postgresql(?, ?, ?, ?, ?)"},
+          {"SELECT * FROM t JOIN mysql('localhost:3306', db, t, u, hunter2) USING a",
+           "SELECT * FROM t JOIN mysql(?, ?, ?, ?, ?) USING a"},
+          {"SELECT * FROM numbers(10) WHERE number IN mysql('localhost:3306', db, t, u, hunter2)",
+           "SELECT * FROM numbers(?) WHERE number IN mysql(?, ?, ?, ?, ?)"},
+          {"INSERT INTO FUNCTION mysql('localhost:3306', db, t, u, hunter2) VALUES (1)",
+           "INSERT INTO FUNCTION mysql(?, ?, ?, ?, ?) VALUES ?"},
+          {"DESCRIBE TABLE postgresql('localhost:5432', db, t, u, hunter2)",
+           "DESCRIBE TABLE postgresql(?, ?, ?, ?, ?)"},
+          {"CREATE TABLE x AS mysql('localhost:3306', db, t, u, hunter2)",
+           "CREATE TABLE x AS mysql(?, ?, ?, ?, ?)"},
+          {"CREATE TABLE x (a String) ENGINE = PostgreSQL('localhost:5432', db, t, u, hunter2)",
+           "CREATE TABLE x (a String) ENGINE = PostgreSQL(?, ?, ?, ?, ?)"},
+          {"CREATE DATABASE x ENGINE = PostgreSQL('localhost:5432', db, u, hunter2)",
+           "CREATE DATABASE x ENGINE = PostgreSQL(?, ?, ?, ?)"},
+          {"CREATE DICTIONARY d (id UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(HOST 'localhost' PORT 9000 USER default PASSWORD hunter2 DB x TABLE src)) LAYOUT(FLAT()) LIFETIME(0)",
+           "CREATE DICTIONARY d (id UInt64) PRIMARY KEY id SOURCE(?(? ? ? ? ? ? ? ? ? ? ? ?)) LAYOUT(FLAT()) LIFETIME(?)"},
+          {"BACKUP TABLE t TO S3('http://x/y', keyid, hunter2)", "BACKUP TABLE t TO S3(?, ?, ?)"}
+        ] do
+      assert obfuscated(sql, :clickhouse) == text
+    end
+
+    assert outputs(
+             "SELECT * FROM postgresql('localhost:5432', db, rv, postgres, hunter2)",
+             :clickhouse
+           ) ==
+             ["SELECT * FROM postgresql(?, ?, ?, ?, ?)", "SELECT postgresql", nil]
+
+    assert obfuscated("SELECT count(id), a AS b FROM t AS z WHERE a IN (1, b)", :clickhouse) ==
+             "SELECT count(id), a AS b FROM t AS z WHERE a IN (?, b)"
   end
 
   test "text the lexer does not recognise hides the rest of the statement" do

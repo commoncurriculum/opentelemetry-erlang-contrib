@@ -23,7 +23,13 @@
                 | {header, non_neg_integer()} | from | {format, header | select, non_neg_integer()}
                 | {select, non_neg_integer()}.
 
--type state() :: {previous(), insert()}.
+%% Where a table function, table engine or dictionary source may be called: after a keyword that
+%% may come before one, after the name of one, after SOURCE, or in its arguments (with the bracket
+%% depth). The server reads a name among those arguments as a string, so that a password may be
+%% written as one, as in postgresql('host:5432', db, t, user, hunter2): every argument is a value.
+-type call() :: none | table | name | source | {args, pos_integer()}.
+
+-type state() :: {previous(), insert(), call()}.
 
 %% Splits a statement as Lexer.cpp does, up to where an INSERT's data starts, which
 %% ParserInsertQuery hands to the format's reader instead.
@@ -31,8 +37,10 @@
 tokens(Sql) ->
     Heredocs = heredocs(Sql),
     otel_db_lexer:tokens(Sql,
-                         fun(Rest, Pos, {Previous, _Insert}) -> token(Rest, Pos, Previous, Heredocs) end,
-                         fun step/2, {other, none}).
+                         fun(Rest, Pos, {Previous, _Insert, _Call}) ->
+                                 token(Rest, Pos, Previous, Heredocs)
+                         end,
+                         fun step/2, {other, none, none}).
 
 token(<<"$", _/binary>> = Rest, Pos, _Previous, Heredocs) ->
     dollar(Rest, Pos, Heredocs);
@@ -49,13 +57,39 @@ token(Rest, _Pos, _Previous, _Heredocs) ->
 %% Lexer.cpp looks for a heredoc's closing tag only in the bytes the server has read so far, at
 %% least max_query_size of them. Past that it reads the opening tag as a name and goes on reading
 %% SQL, so in an INSERT, whose data may start after it, the rest is hidden.
-step({literal, <<"$", _/binary>>}, {_Previous, Insert}) when Insert =/= none, Insert =/= into ->
+step({literal, <<"$", _/binary>>}, {_Previous, Insert, _Call})
+  when Insert =/= none, Insert =/= into ->
     hide_this;
-step(Token, {Previous, Insert}) ->
-    case insert(Token, Insert) of
-        hide -> hide;
-        Next -> {previous(Token, Previous), Next}
+step(Token, {Previous, Insert, Call}) ->
+    case {insert(Token, Insert), call(Token, Call)} of
+        {hide, _} -> hide;
+        {Next, {args, _} = Args} when element(1, Token) =/= punct ->
+            {value, {previous(Token, Previous), Next, Args}};
+        {Next, NextCall} -> {previous(Token, Previous), Next, NextCall}
     end.
+
+call({punct, <<"(">>}, {args, Depth}) -> {args, Depth + 1};
+call({punct, <<")">>}, {args, 1}) -> none;
+call({punct, <<")">>}, {args, Depth}) -> {args, Depth - 1};
+call(_Token, {args, _} = Args) -> Args;
+call({word, Word}, table) ->
+    case uppercase(Word) of
+        <<"TABLE">> -> table;
+        _ -> name
+    end;
+call({quoted, _}, table) -> name;
+call({punct, <<"=">>}, table) -> table;
+call({punct, <<"(">>}, Call) when Call =:= name; Call =:= source -> {args, 1};
+call({word, Word}, _Call) ->
+    case uppercase(Word) of
+        Keyword when Keyword =:= <<"FROM">>; Keyword =:= <<"JOIN">>; Keyword =:= <<"IN">>;
+                     Keyword =:= <<"FUNCTION">>; Keyword =:= <<"AS">>; Keyword =:= <<"TO">>;
+                     Keyword =:= <<"DESCRIBE">>; Keyword =:= <<"DESC">>;
+                     Keyword =:= <<"ENGINE">> -> table;
+        <<"SOURCE">> -> source;
+        _ -> none
+    end;
+call(_Token, _Call) -> none.
 
 insert({punct, <<";">>}, _Insert) ->
     none;

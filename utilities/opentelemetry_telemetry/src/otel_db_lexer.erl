@@ -12,7 +12,8 @@
 -type token_result() :: {kind(), pos_integer()} | unknown.
 %% hide: what follows this token is not SQL, such as an INSERT's data, so it is one unknown token.
 %% hide_this: neither is this token.
--type step_result(State) :: State | hide | hide_this.
+%% {value, State}: this token is a value whatever its kind, such as a password written as a name.
+-type step_result(State) :: State | {value, State} | hide | hide_this.
 
 %% Splits Sql as a database's lexer does. Lex reads the token at the start of the text it is given.
 %% Step follows the statement from one significant token to the next. Whatever Lex rejects or Step
@@ -40,9 +41,11 @@ tokens(Sql, Pos, Lex, Step, State, Acc) ->
             tokens(Sql, Pos + Length, Lex, Step, State,
                    [{Kind, binary:part(Rest, 0, Length)} | Acc]);
         {Kind, Length} ->
-            Token = {Kind, binary:part(Rest, 0, Length)},
+            Text = binary:part(Rest, 0, Length),
+            Token = {Kind, Text},
             case Step(Token, State) of
                 hide_this -> finish(Sql, Pos, Acc);
+                {value, Next} -> tokens(Sql, Pos + Length, Lex, Step, Next, [{literal, Text} | Acc]);
                 Next -> tokens(Sql, Pos + Length, Lex, Step, Next, [Token | Acc])
             end
     end.

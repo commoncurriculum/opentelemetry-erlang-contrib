@@ -11,9 +11,11 @@
 -define(IS_PG_IDENT_START(C), (?IS_ALPHA(C) orelse C =:= $_ orelse C >= 16#80)).
 -define(IS_PG_IDENT_CONT(C), (?IS_PG_IDENT_START(C) orelse ?IS_DIGIT(C) orelse C =:= $$)).
 
-%% Between statements, after an UPDATE's target where SET starts its assignments, inside a SET of
-%% a configuration parameter (Leading when SET starts the statement), or anywhere else.
--type statement() :: start | other | update_target
+%% Between statements; where a clause may start with UPDATE, after `(`, DO or THEN; in a WITH
+%% before its statement (with the bracket depth); after an UPDATE's target, where SET starts its
+%% assignments; inside a SET of a configuration parameter (Leading when SET starts the
+%% statement); or anywhere else, where a word UPDATE is a name, as in ALTER FUNCTION update SET.
+-type statement() :: start | clause | {with, non_neg_integer()} | other | update_target
                    | {set, leading | trailing, modifiers | name | after_name | dot}.
 
 %% Splits a statement as scan.l does. A configuration parameter's value after SET name = or TO,
@@ -35,9 +37,15 @@ statement({word, Word}, State) ->
         {{set, Mode, Step}, _} when Step =/= after_name -> {set, Mode, after_name};
         {{set, _, after_name}, <<"TO">>} -> hide;
         {{set, leading, after_name}, _} -> hide_this;
+        {start, <<"WITH">>} -> {with, 0};
+        {{with, 0}, <<"UPDATE">>} -> update_target;
+        {{with, 0}, Statement} when Statement =:= <<"SELECT">>; Statement =:= <<"INSERT">>;
+                                    Statement =:= <<"DELETE">>; Statement =:= <<"MERGE">> -> other;
+        {{with, _}, _} -> State;
         {update_target, <<"SET">>} -> other;
         {update_target, _} -> update_target;
-        {_, <<"UPDATE">>} -> update_target;
+        {Clause, <<"UPDATE">>} when Clause =:= start; Clause =:= clause -> update_target;
+        {_, Keyword} when Keyword =:= <<"DO">>; Keyword =:= <<"THEN">> -> clause;
         {_, <<"SET">>} -> {set, trailing, name};
         _ -> other
     end;
@@ -53,6 +61,14 @@ statement({punct, P}, update_target) when P =:= <<".">>; P =:= <<"*">> ->
     update_target;
 statement(_Token, {set, leading, _}) ->
     hide_this;
+statement({punct, <<"(">>}, {with, Depth}) ->
+    {with, Depth + 1};
+statement({punct, <<")">>}, {with, Depth}) when Depth > 0 ->
+    {with, Depth - 1};
+statement(_Token, {with, _} = State) ->
+    State;
+statement({punct, <<"(">>}, _State) ->
+    clause;
 statement(_Token, _State) ->
     other.
 
