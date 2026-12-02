@@ -45,8 +45,9 @@ defmodule OpentelemetryDBConnection do
   manager, so they count the connections the ownership proxies hold and the callers queued on
   them.
 
-  A pool is found by the `[:db_connection, :pool, :init]` event it emits when it starts, so
-  only pools started after `setup/0` are reported. The counts need a DBConnection whose
+  A pool is found by the `[:db_connection, :pool, :init]` event it emits when it starts, and
+  read with the `:pool` and `:pool_module` the event gives, so only pools started after
+  `setup/0` are reported. The counts need a DBConnection whose
   `DBConnection.get_connection_metrics/2` returns `:checked_out_conn_count`; with an older
   one, a warning is logged when the pool starts and its counts are not reported.
 
@@ -165,20 +166,12 @@ defmodule OpentelemetryDBConnection do
   defp handle([:db_connection, :checkin], %{use_time: use_time}, metadata),
     do: record(DBMetrics.db_client_connection_use_time(), use_time, attributes(metadata))
 
-  defp handle([:db_connection, :pool, :init], %{pool_size: pool_size}, %{pool: pool} = metadata) do
-    {pool, pool_module} = metrics_pool(pool)
-    Pools.track(pool, pool_module, attributes(metadata), pool_size)
-  end
-
-  defp metrics_pool(pool) do
-    with [parent | _] <- Process.get(:"$ancestors"),
-         manager when is_pid(manager) <- GenServer.whereis(parent),
-         {DBConnection.Ownership.Manager, :init, _} <- :proc_lib.initial_call(manager) do
-      {manager, DBConnection.Ownership}
-    else
-      _ -> {pool, DBConnection.ConnectionPool}
-    end
-  end
+  defp handle(
+         [:db_connection, :pool, :init],
+         %{pool_size: pool_size},
+         %{pool: pool, pool_module: pool_module} = metadata
+       ),
+       do: Pools.track(pool, pool_module, attributes(metadata), pool_size)
 
   defp record(metric, native_time, attributes) do
     seconds = System.convert_time_unit(native_time, :native, :nanosecond) / 1_000_000_000
