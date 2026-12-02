@@ -90,6 +90,23 @@ defmodule OpentelemetryChTest do
     assert %{"db.collection.name": "events"} = :otel_attributes.map(attributes)
   end
 
+  test "a raw query without a source names its one table, unquoted", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    Ch.query!(conn, "SELECT dummy FROM system.one")
+    assert_receive {:span, span(name: "SELECT system.one", attributes: attributes)}
+    assert %{"db.collection.name": "system.one"} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT e.name FROM `#{@database}`.`events` AS e")
+    collection = "#{@database}.events"
+    assert_receive {:span, span(name: "SELECT " <> ^collection, attributes: attributes)}
+    assert %{"db.collection.name": ^collection} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT name FROM events JOIN system.one ON 1 = 1")
+    assert_receive {:span, span(name: "SELECT events system.one", attributes: attributes)}
+    refute Map.has_key?(:otel_attributes.map(attributes), :"db.collection.name")
+  end
+
   test "an insert is named INSERT", %{conn: conn} do
     OpentelemetryCh.setup()
 

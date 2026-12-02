@@ -8,8 +8,8 @@
   `[:ch, :query, ...]` telemetry events.
 * A `Ch.stream/4` read or insert is one span, from open to finish.
 * `db.response.returned_rows` on reads.
-* `db.collection.name` is the query's `:source` only, and `db.query.summary` keeps names as
-  written, quotes included.
+* `db.collection.name` is the query's `:source` whenever it has one, even when the statement
+  names several tables; without one it is still the statement's one table.
 * `db.query.text` has every literal replaced by `?` by default. `query_sanitization: false`
   records the statement as it is, and `opt_out_attrs: [DBAttributes.db_query_text()]` leaves it
   out: the names OpenTelemetry Java and upstream `opentelemetry_ecto` use.

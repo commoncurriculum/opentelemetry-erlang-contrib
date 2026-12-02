@@ -90,6 +90,19 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
   end
 
+  test "a raw query without a source names its one table, unquoted", %{conn: conn} do
+    OpentelemetryPostgrex.setup()
+
+    Postgrex.query!(conn, ~s|SELECT o0."name" FROM "otel_events" AS o0|, [])
+    assert_receive {:span, span(name: "SELECT otel_events", attributes: attributes)}
+    assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
+
+    Postgrex.query!(conn, ~s|SELECT name FROM "#{@schema}"."otel_events"|, [])
+    collection = "#{@schema}.otel_events"
+    assert_receive {:span, span(name: "SELECT " <> ^collection, attributes: attributes)}
+    assert %{"db.collection.name": ^collection} = :otel_attributes.map(attributes)
+  end
+
   test "the operation is the command the server reported, not the first word of the text",
        %{conn: conn} do
     OpentelemetryPostgrex.setup()
@@ -116,7 +129,7 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.response.returned_rows": 1} = :otel_attributes.map(attributes)
   end
 
-  test "the summary names every operation and table as written, and the collection is the source",
+  test "the summary names every operation and table, and the collection is the source",
        %{conn: conn} do
     OpentelemetryPostgrex.setup()
 
