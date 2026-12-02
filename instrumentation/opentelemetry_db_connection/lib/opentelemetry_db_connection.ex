@@ -47,9 +47,9 @@ defmodule OpentelemetryDBConnection do
 
   A pool is found by the `[:db_connection, :pool, :init]` event it emits when it starts, and
   read with the `:pool` and `:pool_module` the event gives, so only pools started after
-  `setup/0` are reported. The counts need a DBConnection whose
-  `DBConnection.get_connection_metrics/2` returns `:checked_out_conn_count`; with an older
-  one, a warning is logged when the pool starts and its counts are not reported.
+  `setup/0` are reported. The counts need a DBConnection whose event gives `:pool_module`, and
+  whose `DBConnection.get_connection_metrics/2` returns `:checked_out_conn_count`; with an
+  older one, each pool logs one warning when it starts and its counts are not reported.
 
   ## Attributes
 
@@ -172,6 +172,14 @@ defmodule OpentelemetryDBConnection do
          %{pool: pool, pool_module: pool_module} = metadata
        ),
        do: Pools.track(pool, pool_module, attributes(metadata), pool_size)
+
+  defp handle([:db_connection, :pool, :init], _measurements, metadata) do
+    Logger.warning(
+      "#{inspect(__MODULE__)} does not report db.client.connection.count, .max or " <>
+        ".pending_requests for the pool #{inspect(metadata[:label] || metadata[:connection_module])}: " <>
+        "its DBConnection's [:db_connection, :pool, :init] event has no :pool_module"
+    )
+  end
 
   defp record(metric, native_time, attributes) do
     seconds = System.convert_time_unit(native_time, :native, :nanosecond) / 1_000_000_000

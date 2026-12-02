@@ -14,5 +14,6 @@
   the ownership manager emits that event, so the pool gauges are read through the manager: a
   connection an ownership proxy holds counts once, as idle until a caller uses it, and callers
   queued on a proxy count as pending.
-* A pool whose DBConnection does not return `checked_out_conn_count` logs one warning when it
-  starts instead of silently reporting no gauges.
+* A pool whose DBConnection's `[:db_connection, :pool, :init]` event has no `:pool_module` (so
+  its `get_connection_metrics` has no `checked_out_conn_count` either) logs one warning when it
+  starts and reports no pool gauges.

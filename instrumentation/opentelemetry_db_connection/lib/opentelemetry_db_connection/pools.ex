@@ -3,8 +3,6 @@ defmodule OpentelemetryDBConnection.Pools do
 
   use GenServer
 
-  require Logger
-
   alias OpenTelemetry.SemConv.Incubating.DBAttributes
   alias OpenTelemetry.SemConv.Incubating.Metrics.DBMetrics
 
@@ -64,8 +62,6 @@ defmodule OpentelemetryDBConnection.Pools do
        ),
        do: sum_rows(rows, {:ok, idle + ready, used + checked_out, pending + queued})
 
-  defp sum_rows(_rows, _sums), do: :unsupported
-
   @impl GenServer
   def init(nil) do
     :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
@@ -74,22 +70,8 @@ defmodule OpentelemetryDBConnection.Pools do
 
   @impl GenServer
   def handle_cast({:track, pool, pool_module, attributes, pool_size}, state) do
-    case connection_metrics(pool, pool_module) do
-      {:ok, _idle, _used, _pending} ->
-        Process.monitor(pool)
-        :ets.insert(__MODULE__, {pool, pool_module, attributes, pool_size})
-
-      :unsupported ->
-        Logger.warning(
-          "#{inspect(__MODULE__)} does not report db.client.connection.count, .max or " <>
-            ".pending_requests for #{inspect(attributes)}: its DBConnection does not return " <>
-            "checked_out_conn_count from get_connection_metrics/2"
-        )
-
-      :exit ->
-        :ok
-    end
-
+    Process.monitor(pool)
+    :ets.insert(__MODULE__, {pool, pool_module, attributes, pool_size})
     {:noreply, state}
   end
 
