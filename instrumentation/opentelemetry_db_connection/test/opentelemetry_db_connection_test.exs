@@ -258,6 +258,52 @@ defmodule OpentelemetryDBConnectionTest do
            }
   end
 
+  test "an ownership pool counts the connection its owner holds as idle until the owner uses it" do
+    pool = postgres(label: "otel_ownership_pool", pool: DBConnection.Ownership, pool_size: 2)
+
+    tracked? = fn -> :ets.member(OpentelemetryDBConnection.Pools, pool) end
+    assert Enum.any?(1..100, fn _ -> tracked?.() || (Process.sleep(20) && false) end)
+
+    connected? = fn ->
+      match?(
+        [%{ready_conn_count: 2}],
+        DBConnection.get_connection_metrics(pool, pool: DBConnection.Ownership)
+      )
+    end
+
+    assert Enum.any?(1..100, fn _ -> connected?.() || (Process.sleep(20) && false) end)
+
+    attributes = %{
+      "db.client.connection.pool.name": "otel_ownership_pool",
+      "db.system.name": :postgresql
+    }
+
+    :ok = DBConnection.Ownership.ownership_checkout(pool, queue_target: 1_000)
+
+    assert pool_gauges(attributes) == %{
+             "db.client.connection.count": %{idle: 2, used: 0},
+             "db.client.connection.max": [2],
+             "db.client.connection.pending_requests": [0]
+           }
+
+    owner = self()
+
+    sleeping =
+      Task.async(fn -> Postgrex.query!(pool, "SELECT pg_sleep(1)", [], caller: owner) end)
+
+    Process.sleep(100)
+    queued = Task.async(fn -> Postgrex.query!(pool, "SELECT 1", [], caller: owner) end)
+    Process.sleep(100)
+
+    assert pool_gauges(attributes) == %{
+             "db.client.connection.count": %{idle: 1, used: 1},
+             "db.client.connection.max": [2],
+             "db.client.connection.pending_requests": [1]
+           }
+
+    assert [%Postgrex.Result{}, %Postgrex.Result{}] = Task.await_many([sleeping, queued])
+  end
+
   defp pool_gauges(attributes) do
     :otel_meter_server.force_flush()
     metrics = collect_metrics()

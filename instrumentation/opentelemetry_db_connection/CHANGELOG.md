@@ -9,3 +9,8 @@
   its `[:db_connection, :pool, :init]` telemetry event.
 * `db.client.connection.count` with `state: used` counts the connections checked out, so a
   connection that is not connected is neither idle nor used.
+* Under `pool: DBConnection.Ownership` the pool gauges are read through the ownership manager
+  with `DBConnection.get_connection_metrics/2`, so a connection an ownership proxy holds counts
+  once, as idle until a caller uses it, and callers queued on a proxy count as pending.
+* A pool whose DBConnection does not return `checked_out_conn_count` logs one warning when it
+  starts instead of silently reporting no gauges.

@@ -3,18 +3,20 @@ defmodule OpentelemetryDBConnection.Pools do
 
   use GenServer
 
+  require Logger
+
   alias OpenTelemetry.SemConv.Incubating.DBAttributes
   alias OpenTelemetry.SemConv.Incubating.Metrics.DBMetrics
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  def track(pool, attributes, pool_size),
-    do: GenServer.cast(__MODULE__, {:track, pool, attributes, pool_size})
+  def track(pool, pool_module, attributes, pool_size),
+    do: GenServer.cast(__MODULE__, {:track, pool, pool_module, attributes, pool_size})
 
   def observe(_args) do
     pools =
-      for {pool, attributes, pool_size} <- :ets.tab2list(__MODULE__),
-          {:ok, idle, used, pending} <- [connection_metrics(pool)],
+      for {pool, pool_module, attributes, pool_size} <- :ets.tab2list(__MODULE__),
+          {:ok, idle, used, pending} <- [connection_metrics(pool, pool_module)],
           reduce: %{} do
         acc ->
           Map.update(acc, attributes, {pool_size, idle, used, pending}, fn {max, i, u, p} ->
@@ -39,17 +41,30 @@ defmodule OpentelemetryDBConnection.Pools do
     ]
   end
 
-  defp connection_metrics(pool) do
-    case DBConnection.ConnectionPool.get_connection_metrics(pool) do
-      [%{ready_conn_count: idle, checked_out_conn_count: used, checkout_queue_length: pending}] ->
-        {:ok, idle, used, pending}
-
-      _ ->
-        :error
-    end
+  defp connection_metrics(pool, pool_module) do
+    pool
+    |> DBConnection.get_connection_metrics(pool: pool_module)
+    |> sum_rows({:ok, 0, 0, 0})
   catch
-    :exit, _reason -> :error
+    :exit, _reason -> :exit
   end
+
+  defp sum_rows([], sums), do: sums
+
+  defp sum_rows(
+         [
+           %{
+             ready_conn_count: ready,
+             checked_out_conn_count: checked_out,
+             checkout_queue_length: queued
+           }
+           | rows
+         ],
+         {:ok, idle, used, pending}
+       ),
+       do: sum_rows(rows, {:ok, idle + ready, used + checked_out, pending + queued})
+
+  defp sum_rows(_rows, _sums), do: :unsupported
 
   @impl GenServer
   def init(nil) do
@@ -58,9 +73,23 @@ defmodule OpentelemetryDBConnection.Pools do
   end
 
   @impl GenServer
-  def handle_cast({:track, pool, attributes, pool_size}, state) do
-    Process.monitor(pool)
-    :ets.insert(__MODULE__, {pool, attributes, pool_size})
+  def handle_cast({:track, pool, pool_module, attributes, pool_size}, state) do
+    case connection_metrics(pool, pool_module) do
+      {:ok, _idle, _used, _pending} ->
+        Process.monitor(pool)
+        :ets.insert(__MODULE__, {pool, pool_module, attributes, pool_size})
+
+      :unsupported ->
+        Logger.warning(
+          "#{inspect(__MODULE__)} does not report db.client.connection.count, .max or " <>
+            ".pending_requests for #{inspect(attributes)}: its DBConnection does not return " <>
+            "checked_out_conn_count from get_connection_metrics/2"
+        )
+
+      :exit ->
+        :ok
+    end
+
     {:noreply, state}
   end
 
