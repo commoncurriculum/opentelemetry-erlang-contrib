@@ -14,6 +14,24 @@ defmodule OpentelemetryOban do
 
         # ...
       end
+
+  ## Trace context in job meta
+
+  `insert/3`, `insert!/3` and `insert_all/3`, and the `insert: []` Oban Pro hook, write the
+  current trace context (`traceparent`) into each job's `meta`, so every traced insert has
+  different `meta`. A unique job whose `unique: [fields: ...]` includes `:meta` therefore never
+  conflicts with an earlier traced insert. Leave `:meta` out of `fields`, as Oban's default does,
+  or name the `meta` keys to compare in `keys`, such as
+  `unique: [fields: [:args, :meta], keys: [:id, :slug]]`: `keys` narrows both `args` and `meta`,
+  so `traceparent` no longer counts.
+
+  ## Rejected inserts
+
+  A `send` span classifies an insert Oban rejects from the changeset passed in, since Oban's insert
+  telemetry doesn't carry the changeset it returns: `error.type` is `Ecto.InvalidChangesetError`
+  when that changeset is invalid and `_OTHER` otherwise. A valid changeset the database rejects,
+  such as on a check constraint, is `_OTHER`, even though `insert!` then raises
+  `Ecto.InvalidChangesetError`.
   """
 
   alias Ecto.Changeset
@@ -192,8 +210,6 @@ defmodule OpentelemetryOban do
     end
   end
 
-  def insert!(name, changeset, opts), do: Oban.insert!(name, changeset, opts)
-
   def insert_all(changesets, opts) when is_insertable(changesets),
     do: insert_all(Oban, changesets, opts)
 
@@ -240,30 +256,55 @@ defmodule OpentelemetryOban do
     end
   end
 
-  defp add_tracing_information_to_all(changesets) when is_list(changesets),
-    do: Enum.map(changesets, &add_tracing_information_to_meta/1)
+  defp add_tracing_information_to_all(changesets) do
+    case changesets do
+      [] ->
+        []
 
-  defp add_tracing_information_to_all(%{changesets: changesets} = wrapper),
-    do: %{wrapper | changesets: add_tracing_information_to_all(changesets)}
+      [_ | _] ->
+        if proper_list?(changesets),
+          do: Enum.map(changesets, &add_tracing_information_to_meta/1),
+          else: changesets
 
-  defp add_tracing_information_to_all(fun) when is_function(fun, 1),
-    do: fn changes -> add_tracing_information_to_all(fun.(changes)) end
+      %{changesets: inner} = wrapper ->
+        %{wrapper | changesets: add_tracing_information_to_all(inner)}
 
-  defp add_tracing_information_to_all(stream),
-    do: Stream.map(stream, &add_tracing_information_to_meta/1)
+      fun when is_function(fun, 1) ->
+        fn changes -> add_tracing_information_to_all(fun.(changes)) end
+
+      stream when is_stream(stream) ->
+        Stream.map(stream, &add_tracing_information_to_meta/1)
+
+      other ->
+        other
+    end
+  end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | rest]), do: proper_list?(rest)
+  defp proper_list?(_improper_tail), do: false
 
   defp add_tracing_information_to_meta(%Changeset{} = changeset) do
-    meta = Changeset.get_field(changeset, :meta, %{})
+    case Changeset.get_field(changeset, :meta) do
+      nil -> put_trace_context(changeset, %{})
+      meta when is_map(meta) and not is_struct(meta) -> put_trace_context(changeset, meta)
+      _unexpected -> changeset
+    end
+  rescue
+    exception ->
+      Logger.warning(
+        "OpentelemetryOban trace propagation failed: #{Exception.message(exception)}"
+      )
 
-    new_meta =
-      []
-      |> :otel_propagator_text_map.inject()
-      |> Enum.into(meta)
-
-    Changeset.change(changeset, %{meta: new_meta})
+      changeset
   end
 
   defp add_tracing_information_to_meta(not_a_changeset), do: not_a_changeset
+
+  defp put_trace_context(changeset, meta) do
+    carrier = Map.new(:otel_propagator_text_map.inject([]))
+    Changeset.change(changeset, %{meta: Map.merge(meta, carrier)})
+  end
 
   defp inserted_job({:ok, job}), do: job
   defp inserted_job(_not_inserted), do: nil

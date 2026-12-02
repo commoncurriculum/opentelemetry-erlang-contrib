@@ -24,7 +24,7 @@ defmodule OpentelemetryOban.SendSpan do
   def start_batch(%{changesets: changesets}), do: start_batch(changesets)
 
   def start_batch(changesets) when is_list(changesets) do
-    if Enum.all?(changesets, &match?(%Changeset{}, &1)) do
+    if all_changesets?(changesets) do
       {batch_name(Enum.map(changesets, &Changeset.get_field(&1, :worker))),
        Map.put(
          common_attributes(),
@@ -38,6 +38,10 @@ defmodule OpentelemetryOban.SendSpan do
 
   # Naming a stream's batch here would evaluate the stream twice; record_insert_all/2 names it.
   def start_batch(_stream_or_fun), do: {"send", common_attributes()}
+
+  defp all_changesets?([]), do: true
+  defp all_changesets?([%Changeset{} | rest]), do: all_changesets?(rest)
+  defp all_changesets?(_not_a_changeset_or_improper_tail), do: false
 
   def record_insert(ctx, %Changeset{} = changeset, job) do
     guard(fn ->
@@ -88,7 +92,7 @@ defmodule OpentelemetryOban.SendSpan do
   defp record_rejected(ctx, %Changeset{}),
     do: record_error(ctx, ErrorAttributes.error_type_values().other)
 
-  defp guard(fun) do
+  def guard(fun) do
     fun.()
   rescue
     exception ->

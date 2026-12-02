@@ -531,6 +531,56 @@ defmodule OpentelemetryObanTest do
     assert first_process_trace_id != second_process_trace_id
   end
 
+  test "a job whose meta is nil is inserted with trace context on every wrapper path" do
+    job = fn -> TestJob.new(%{}, meta: nil) end
+    stream = Stream.map(1..2, fn _ -> job.() end)
+
+    assert {:ok, inserted} = OpentelemetryOban.insert(job.())
+    assert %Oban.Job{} = inserted! = OpentelemetryOban.insert!(job.())
+    assert [_, _] = listed = OpentelemetryOban.insert_all([job.(), job.()])
+    assert [_, _] = streamed = OpentelemetryOban.insert_all(stream)
+
+    for %Oban.Job{meta: meta} <- [inserted, inserted! | listed ++ streamed] do
+      assert [{"traceparent", traceparent}] = Map.to_list(meta)
+      assert is_binary(traceparent)
+    end
+
+    for _span <- 1..4, do: assert_receive({:span, span(name: "send TestJob")})
+  end
+
+  test "a job whose meta is not a map is passed to Oban as it is" do
+    changeset = Ecto.Changeset.force_change(TestJob.new(%{}), :meta, [:not, :a, :map])
+
+    raised = fn insert ->
+      try do
+        insert.(changeset)
+      rescue
+        exception -> {exception.__struct__, Exception.message(exception)}
+      end
+    end
+
+    assert {Ecto.ChangeError, _message} = wrapped = raised.(&OpentelemetryOban.insert/1)
+    assert wrapped == raised.(&Oban.insert/1)
+  end
+
+  test "the wrapper's trace context in meta keeps unique jobs on :meta from conflicting unless keys narrow it" do
+    insert = fn args, meta, unique ->
+      {:ok, job} = OpentelemetryOban.insert(TestJob.new(args, meta: meta, unique: unique))
+      job.conflict?
+    end
+
+    on_meta = [period: 60, fields: [:args, :worker, :meta]]
+    assert [false, false] = for(_ <- 1..2, do: insert.(%{"id" => 1}, %{}, on_meta))
+
+    on_args_key = Keyword.put(on_meta, :keys, [:id])
+    assert [false, false] = for(_ <- 1..2, do: insert.(%{"id" => 2}, %{}, on_args_key))
+
+    on_meta_key = Keyword.put(on_meta, :keys, [:id, :slug])
+
+    assert [false, true] =
+             for(_ <- 1..2, do: insert.(%{"id" => 3}, %{"slug" => "a"}, on_meta_key))
+  end
+
   test "OpentelemetryOban.insert/2 and insert!/2 take a changeset and options, as Oban's do" do
     OpenTelemetry.Tracer.with_span "caller" do
       assert {:ok, %Oban.Job{} = job} = OpentelemetryOban.insert(TestJob.new(%{}), timeout: 5_000)

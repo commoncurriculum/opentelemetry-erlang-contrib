@@ -49,7 +49,10 @@
   span gets an error status with no description, as `process` spans do, and `error.type`:
   * An insert the engine rejects is `Ecto.InvalidChangesetError` when the job's changeset is invalid,
     and `_OTHER` otherwise, such as an engine returning `{:error, reason}`. It records no exception
-    event, since nothing was raised inside the span.
+    event, since nothing was raised inside the span. The changeset classified is the one passed
+    in, not the one Oban returns, because Oban's insert stop telemetry doesn't carry the result:
+    a valid changeset the database rejects, such as on a check constraint, is `_OTHER` on both
+    paths, even though `insert!` then raises `Ecto.InvalidChangesetError`.
   * An exception raised during the insert, such as a `Postgrex.Error`, is recorded as an exception
     event (`exception.type`, `exception.message` and `exception.stacktrace`) and its module is the
     `error.type`.
@@ -68,12 +71,33 @@
   * `OpentelemetryOban.insert/2` and `OpentelemetryOban.insert!/2` take `(changeset, opts)`, and
     `OpentelemetryOban.insert_all` takes a stream, a function, or a `%{changesets: ...}` wrapper of
     either, as the `Oban` functions do. They raised `FunctionClauseError`. A stream is evaluated
-    once, by Oban.
+    once, by Oban. `OpentelemetryOban.insert!` given something other than a changeset raises
+    `FunctionClauseError`, as `Oban.insert!` does.
   * An `insert_all` given `%{changesets: list}` is named and counted before the insert on both
     paths, so one that raises records the same span either way.
 
+### Known limitations
+
+* The wrappers, and the `insert: []` Oban Pro hook, write `traceparent` into each job's `meta`,
+  so every traced insert has different `meta`. A unique job whose `unique: [fields: ...]` includes
+  `:meta` therefore never conflicts with an earlier traced insert. This was already true of the
+  wrapper before this release. Leave `:meta` out of `fields`, as Oban's default does, or name
+  the `meta` keys to compare in `keys` (`unique: [fields: [:args, :meta], keys: [:id, :slug]]`);
+  `keys` narrows both `args` and `meta`, and `meta` is then matched by containment, so
+  `traceparent` no longer counts. A `keys` list naming none of the job's `meta` keys still never
+  conflicts.
+
 ### Fixed
 
+* `OpentelemetryOban.insert`, `insert!` and `insert_all` (lists, streams, functions and
+  `%{changesets: ...}` wrappers) insert a job whose `meta` is `nil`, as `Oban` does, writing the
+  trace context into an empty map. They raised `Protocol.UndefinedError`. A `meta` that is
+  neither `nil` nor a map, or a changeset trace context can't be written into, is passed to Oban
+  untouched instead of raising, and so is an improper list.
+* The `insert: []` handler doesn't raise when it starts a span, so odd input, such as
+  `Oban.insert_all([job | :improper])`, can't make `:telemetry` detach it for the rest of the
+  node's life. The insert raises as it would without the handler, and its `send` span records
+  the exception.
 * Stop crashing and detaching the job handler for jobs run with `testing: :inline`.
   Such jobs are never persisted, so their `inserted_at`, `scheduled_at` and
   `attempted_at` timestamps are `nil`; the matching `oban.job.*_at` attributes

@@ -35,11 +35,11 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   def handle_event([:oban, :engine, :insert_job, :start], _measurements, metadata, _config) do
-    start_span(SendSpan.start(metadata.changeset), metadata)
+    start_span(fn -> SendSpan.start(metadata.changeset) end, metadata)
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :start], _measurements, metadata, _config) do
-    start_span(SendSpan.start_batch(metadata.changesets), metadata)
+    start_span(fn -> SendSpan.start_batch(metadata.changesets) end, metadata)
   end
 
   # Oban's stop metadata has the job only when the insert succeeded.
@@ -94,11 +94,15 @@ defmodule OpentelemetryOban.InsertHandler do
     end
   end
 
-  defp start_span({name, attributes}, metadata) do
-    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
-      kind: :producer,
-      attributes: attributes
-    })
+  defp start_span(describe, metadata) do
+    SendSpan.guard(fn ->
+      {name, attributes} = describe.()
+
+      OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
+        kind: :producer,
+        attributes: attributes
+      })
+    end)
   end
 
   defp end_span_after(metadata, record) do

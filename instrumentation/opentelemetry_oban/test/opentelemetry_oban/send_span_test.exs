@@ -85,6 +85,20 @@ defmodule OpentelemetryOban.SendSpanTest do
       assert unquote(setup_opts) == [] or
                {OpentelemetryOban.InsertHandler, :insert} in handler_ids()
     end
+
+    test "a database check-constraint rejection through #{path} is classified from the valid input changeset" do
+      OpentelemetryOban.setup(unquote(setup_opts))
+      changeset = Ecto.Changeset.force_change(TestJob.new(%{}), :attempt, 5)
+
+      assert {:error, %Ecto.Changeset{valid?: false}} = unquote(module).insert(changeset)
+      assert_raise Ecto.InvalidChangesetError, fn -> unquote(module).insert!(changeset) end
+
+      for _insert <- 1..2 do
+        assert_receive {:span, span(name: "send TestJob", status: status, attributes: attributes)}
+        assert status == OpenTelemetry.status(:error, "")
+        assert %{"error.type": :_OTHER} = :otel_attributes.map(attributes)
+      end
+    end
   end
 
   @scenarios [
@@ -99,6 +113,7 @@ defmodule OpentelemetryOban.SendSpanTest do
     "insert! with options: ok",
     "insert!: invalid changeset",
     "insert!: engine error",
+    "insert!: not a changeset",
     "insert_all: list",
     "insert_all: changesets wrapper",
     "insert_all: stream",
@@ -108,8 +123,20 @@ defmodule OpentelemetryOban.SendSpanTest do
     "insert_all: empty list",
     "insert_all: mixed workers",
     "insert_all: engine error",
-    "insert_all: raising changesets wrapper"
+    "insert_all: raising changesets wrapper",
+    "insert_all: improper list",
+    "insert: nil meta",
+    "insert!: nil meta",
+    "insert_all: list with nil meta",
+    "insert_all: stream with nil meta"
   ]
+
+  @stream_evaluations %{
+    "insert_all: stream" => 2,
+    "insert_all: stream with options" => 2,
+    "insert_all: changesets wrapper of a stream" => 2,
+    "insert_all: stream with nil meta" => 2
+  }
 
   for scenario <- @scenarios do
     test "the wrapper and the insert handler record #{scenario} identically" do
@@ -117,9 +144,36 @@ defmodule OpentelemetryOban.SendSpanTest do
       handler = through(Oban, [insert: []], unquote(scenario))
 
       assert wrapper == handler
-      assert wrapper.evaluations in [0, 2]
-      assert wrapper.spans != [] or wrapper.result == {:raised, FunctionClauseError}
+      assert wrapper.evaluations == Map.get(@stream_evaluations, unquote(scenario), 0)
+      assert Enum.empty?(wrapper.spans) == String.ends_with?(unquote(scenario), "not a changeset")
     end
+  end
+
+  test "an insert_all of an improper list leaves the insert handler attached" do
+    OpentelemetryOban.setup(insert: [])
+
+    assert_raise FunctionClauseError, fn -> Oban.insert_all([TestJob.new(%{}) | :bad]) end
+    assert_receive {:span, span(name: "send", status: {:status, :error, ""})}
+
+    assert {:ok, %Oban.Job{}} = Oban.insert(TestJob.new(%{}))
+    assert_receive {:span, span(name: "send TestJob")}
+    assert {OpentelemetryOban.InsertHandler, :insert} in handler_ids()
+  end
+
+  test "an insert start whose metadata the handler cannot read leaves the handler attached" do
+    OpentelemetryOban.setup(insert: [])
+    ref = make_ref()
+
+    for event <- [:insert_job, :insert_all_jobs] do
+      :telemetry.execute([:oban, :engine, event, :start], %{}, %{telemetry_span_context: ref})
+      :telemetry.execute([:oban, :engine, event, :stop], %{}, %{telemetry_span_context: ref})
+    end
+
+    assert {OpentelemetryOban.InsertHandler, :insert} in handler_ids()
+    refute_receive {:span, _span}
+
+    assert {:ok, %Oban.Job{}} = Oban.insert(TestJob.new(%{}))
+    assert_receive {:span, span(name: "send TestJob")}
   end
 
   defp scenario(m, "insert: ok", _phase), do: m.insert(TestJob.new(%{}))
@@ -178,14 +232,28 @@ defmodule OpentelemetryOban.SendSpanTest do
   defp scenario(m, "insert_all: raising changesets wrapper", _phase),
     do: m.insert_all(%{changesets: [nul_byte_job()]})
 
+  defp scenario(m, "insert!: not a changeset", _phase), do: m.insert!(Oban, %{})
+
+  defp scenario(m, "insert_all: improper list", _phase),
+    do: m.insert_all([TestJob.new(%{}) | :improper])
+
+  defp scenario(m, "insert: nil meta", _phase), do: m.insert(TestJob.new(%{}, meta: nil))
+  defp scenario(m, "insert!: nil meta", _phase), do: m.insert!(TestJob.new(%{}, meta: nil))
+
+  defp scenario(m, "insert_all: list with nil meta", _phase),
+    do: m.insert_all([TestJob.new(%{}, meta: nil), TestJob.new(%{}, meta: %{"kept" => 1})])
+
+  defp scenario(m, "insert_all: stream with nil meta", _phase),
+    do: m.insert_all(job_stream(meta: nil))
+
   defp nul_byte_job, do: TestJob.new(%{"text" => "nul \u0000 byte"})
 
-  defp job_stream do
+  defp job_stream(opts \\ []) do
     test_pid = self()
 
     Stream.map(1..2, fn _ ->
       send(test_pid, :evaluated)
-      TestJob.new(%{})
+      TestJob.new(%{}, opts)
     end)
   end
 
@@ -218,7 +286,13 @@ defmodule OpentelemetryOban.SendSpanTest do
     exception -> {:raised, exception.__struct__}
   end
 
-  defp comparable_result(%Oban.Job{} = job), do: {:job, job.worker, job.conflict?}
+  defp comparable_result(%Oban.Job{} = job) do
+    job
+    |> Map.take([:worker, :queue, :args, :state, :priority, :max_attempts, :tags, :conflict?])
+    |> Map.update!(:args, &Map.delete(&1, "phase"))
+    |> Map.put(:meta, Map.drop(job.meta || %{}, ["traceparent", "tracestate"]))
+  end
+
   defp comparable_result(%Ecto.Changeset{} = changeset), do: {:changeset, changeset.valid?}
   defp comparable_result(list) when is_list(list), do: Enum.map(list, &comparable_result/1)
 
