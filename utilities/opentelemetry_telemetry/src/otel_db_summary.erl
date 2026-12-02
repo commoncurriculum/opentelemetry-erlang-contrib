@@ -17,14 +17,15 @@
                 | none.
 
 %% The operation that a level of parentheses (or the statement) runs, if any: without one the
-%% level is an expression, such as extract(year FROM t), where FROM names no table.
--type level() :: {expect(), binary() | undefined}.
+%% level is an expression, such as extract(year FROM t), where FROM names no table. A statement
+%% that starts with no operation, such as DESCRIBE TABLE t, still names its tables.
+-type level() :: {expect(), binary() | unknown | undefined}.
 
 -type previous() :: {binary() | quoted | other, binary() | quoted | other}.
 
 -type part() :: {operation | target, binary()}.
 
-%% A statement's operations and targets in order, unquoted, cut to whole parts within 255 bytes;
+%% A statement's operations, uppercased, and targets, unquoted, in order, cut to whole parts within 255 bytes;
 %% and every distinct target it names.
 -spec summary([otel_db_lexer:token()]) -> {binary() | undefined, [binary()]}.
 summary(Tokens) ->
@@ -93,17 +94,17 @@ after_target(single) -> none;
 after_target(copy) -> ignore.
 
 -spec step(item(), [item()], level(), previous()) -> {level(), [part()]}.
-step({name, Text, Key} = Item, Rest, {start, Operation}, Previous) when is_binary(Key) ->
+step({name, _, Key} = Item, Rest, {start, _}, Previous) when is_binary(Key) ->
     case operation(Key) of
         undefined when Key =:= <<"WITH">>; Key =:= <<"EXPLAIN">> -> {{prefix, Key}, []};
-        undefined -> step(Item, Rest, {none, Operation}, Previous);
-        Next -> {{Next, Key}, [{operation, Text}]}
+        undefined -> step(Item, Rest, {none, unknown}, Previous);
+        Next -> {{Next, Key}, [{operation, Key}]}
     end;
-step({name, Text, Key} = Item, Rest, {Expect, Operation} = Level, Previous)
+step({name, _, Key} = Item, Rest, {Expect, Operation} = Level, Previous)
   when Expect =:= open; Expect =:= prefix ->
     Query = lists:member(Key, [<<"SELECT">>, <<"INSERT">>, <<"UPDATE">>, <<"DELETE">>, <<"MERGE">>]),
     if
-        Query -> {{operation(Key), Key}, [{operation, Text}]};
+        Query -> {{operation(Key), Key}, [{operation, Key}]};
         Expect =:= open, Key =:= <<"WITH">> -> {{prefix, Key}, []};
         Expect =:= open -> step(Item, Rest, {none, Operation}, Previous);
         true -> {Level, []}
@@ -139,8 +140,9 @@ step({name, _, Key} = Item, Rest, {listed, Operation} = Level, Previous) ->
     end;
 step(_Item, _Rest, {listed, _} = Level, _Previous) ->
     {Level, []};
-step({name, Text, <<"SELECT">>}, _Rest, {none, Operation}, _Previous) ->
-    {{none, case Operation of undefined -> <<"SELECT">>; _ -> Operation end}, [{operation, Text}]};
+step({name, _, <<"SELECT">>}, _Rest, {none, Operation}, _Previous) ->
+    {{none, case Operation of undefined -> <<"SELECT">>; _ -> Operation end},
+     [{operation, <<"SELECT">>}]};
 step({name, _, Key}, _Rest, {none, Operation}, Previous) when is_binary(Key), Operation =/= undefined ->
     {{clause(Key, Operation, Previous), Operation}, []};
 step(_Item, _Rest, {none, _} = Level, _Previous) ->

@@ -68,6 +68,22 @@ defmodule OtelDbQueryTextTest do
     assert obfuscated(sql, :clickhouse) == String.replace_suffix(sql, "1", "?")
   end
 
+  test "a ClickHouse query parameter keeps its type's arguments" do
+    for param <- [
+          "{$0:DateTime64(6)}",
+          "{$1:Decimal(18, 4)}",
+          "{id:FixedString(16)}",
+          "{tags:Array(Nullable(String))}",
+          "{$2:Map(String, UInt64)}"
+        ] do
+      sql = "SELECT * FROM t WHERE a = #{param} AND b = 1"
+      assert obfuscated(sql, :clickhouse) == "SELECT * FROM t WHERE a = #{param} AND b = ?"
+    end
+
+    assert obfuscated("SELECT {at:DateTime64(3, 'UTC')}, {1, 2}", :clickhouse) ==
+             "SELECT {at:DateTime64(?, ?)}, {?, ?}"
+  end
+
   test "no comment, quoted identifier or number the database reads differently exposes a literal" do
     for {database, sql, text} <- [
           {:postgresql, "SELECT /* /* */ ' */ 1 FROM t WHERE pw = 'FROM hunter2'",
@@ -123,7 +139,7 @@ defmodule OtelDbQueryTextTest do
           {~s|INSERT INTO t (a, b) format CSV "hunter2",x|, "INSERT INTO t (a, b) format CSV ?",
            "INSERT t", "t"},
           {"insert into t values ('a', 'b'); hunter2 is here", "insert into t values ?",
-           "insert t", "t"},
+           "INSERT t", "t"},
           {"INSERT INTO t SELECT * FROM input('a String, b String') FORMAT TSV\nhunter2\tx\n",
            "INSERT INTO t SELECT * FROM input(?) FORMAT TSV\n?", "INSERT t SELECT input", nil},
           {"EXPLAIN AST INSERT INTO t FORMAT TSV\nhunter2\tx\n",
@@ -383,7 +399,7 @@ defmodule OtelDbQueryTextTest do
            "INSERT shipping_details SELECT orders"},
           {"SELECT * FROM songs s, artists a WHERE s.artist_id = a.id", "SELECT songs artists"},
           {"select * from songs join public.artists on artists.id = songs.artist_id",
-           "select songs public.artists"},
+           "SELECT songs public.artists"},
           {~s|SELECT * FROM "song list", "Artists"|, "SELECT song list Artists"},
           {"UPDATE users SET name = 'FROM x' WHERE id = 1", "UPDATE users"},
           {"DELETE FROM users WHERE id IN (SELECT id FROM banned)", "DELETE users SELECT banned"},
@@ -470,6 +486,19 @@ defmodule OtelDbQueryTextTest do
     assert summary("SET app.key = hunter2") == "SET"
     assert summary("WITH x AS (SELECT 1) SELECT * FROM x") == "SELECT SELECT x"
     assert summary("EXPLAIN") == nil
+  end
+
+  test "a summary is uppercased and names the table of a statement that starts with no operation" do
+    assert outputs("select * from users", :postgresql) ==
+             ["select * from users", "SELECT users", "users"]
+
+    for sql <- ["DESCRIBE TABLE t", "EXISTS TABLE t", "DETACH TABLE t", "CHECK TABLE t"] do
+      assert Enum.drop(outputs(sql, :clickhouse), 1) == ["t", "t"]
+    end
+
+    assert Enum.drop(outputs("RENAME TABLE a TO b", :clickhouse), 1) == ["a", "a"]
+    assert Enum.drop(outputs("LOCK TABLE t IN ACCESS EXCLUSIVE MODE"), 1) == ["t", "t"]
+    assert summary("VALUES (extract(year FROM ts))") == nil
   end
 
   test "a summary is cut to 255 bytes without cutting a name" do

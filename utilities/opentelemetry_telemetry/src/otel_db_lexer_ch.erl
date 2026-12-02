@@ -218,6 +218,11 @@ token(<<"!", C, _/binary>>) when C =:= $=; C =:= $~ ->
     {punct, 2};
 token(<<"\\G", _/binary>>) ->
     {punct, 2};
+token(<<"{", _/binary>> = Rest) ->
+    case placeholder(Rest) of
+        nomatch -> {punct, 1};
+        Length -> {param, Length}
+    end;
 token(<<C, _/binary>>) when C =:= $(; C =:= $); C =:= $[; C =:= $]; C =:= ${;
                                        C =:= $}; C =:= $,; C =:= $;; C =:= $.; C =:= $+;
                                        C =:= $-; C =:= $*; C =:= $/; C =:= $%; C =:= $=;
@@ -243,6 +248,21 @@ token(Rest) ->
     case utf8_space(Rest, 0) of
         0 -> unknown;
         Length -> {space, Length}
+    end.
+
+%% A query parameter, {name:Type}, names a type and never holds a value, so it is one token. A type
+%% with a quote in it, such as DateTime64(3, 'UTC'), is read token by token instead.
+placeholder(Rest) ->
+    Name = span(Rest, 1, fun(C) -> ?IS_CH_WORD(C) orelse C =:= $$ end),
+    case Rest of
+        <<_:Name/binary, ":", _/binary>> when Name > 1 ->
+            Scope = {Name + 1, byte_size(Rest) - Name - 1},
+            case binary:match(Rest, [<<"}">>, <<"{">>, <<"'">>], [{scope, Scope}]) of
+                {End, 1} when End > Name + 1, binary_part(Rest, End, 1) =:= <<"}">> -> End + 1;
+                _ -> nomatch
+            end;
+        _ ->
+            nomatch
     end.
 
 closed_by_quote(Rest, End) ->

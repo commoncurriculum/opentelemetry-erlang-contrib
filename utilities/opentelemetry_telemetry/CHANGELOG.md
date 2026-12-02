@@ -36,9 +36,10 @@
   a name there as a string, so a password may be written as one:
   `FROM t, postgresql('host:5432', db, t, user, hunter2)`, `SOURCE(CLICKHOUSE(… PASSWORD hunter2))`,
   `SETTINGS base_backup = S3(…)`, `SETTINGS disk = disk(…, secret_access_key = hunter2)`. Other
-  calls, such as `CAST(x AS Tuple(…))`, keep their names.
-* `db.query.summary` names operations and targets with each part of a name unquoted, as before
-  (`SELECT oban_jobs`, `SELECT public.oban_jobs`), and is cut at whole parts. `FOR UPDATE`, `ON CONFLICT DO UPDATE` and a `MERGE`'s actions are no longer
+  calls, such as `CAST(x AS Tuple(…))`, keep their names. A ClickHouse query parameter such as
+  `{$1:Decimal(18, 4)}` is kept whole, its type's arguments included.
+* `db.query.summary` names operations uppercased and targets with each part of a name unquoted,
+  as before (`select * from "oban_jobs"` gives `SELECT oban_jobs`), and is cut at whole parts. `FOR UPDATE`, `ON CONFLICT DO UPDATE` and a `MERGE`'s actions are no longer
   operations, an operation inside a statement counts only where a query starts, `FROM` inside
   `extract(…)`, `trim(…)` or `IS DISTINCT FROM` and ClickHouse `ARRAY JOIN` name no table, and
   `TRUNCATE a, b`, `DROP TABLE a, b`, `CREATE INDEX … ON t`, `DELETE … USING` and `CALL p` name
