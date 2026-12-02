@@ -20,8 +20,9 @@
   with `messaging.batch.message_count` for `insert_all`), from Oban's
   `[:oban, :engine, :insert_job | :insert_all_jobs]` telemetry. With Oban Pro loaded, a global worker
   hook writes the trace context into each job's meta, so jobs link to the trace that enqueued them
-  without the `OpentelemetryOban.insert` wrapper. Adds a dependency on
-  `opentelemetry_process_propagator`.
+  without the `OpentelemetryOban.insert` wrapper. A rejected insert (an invalid changeset) ends its
+  span with an error status and `error.type: _OTHER`, and a span ends even if setting its
+  attributes raises. Adds a dependency on `opentelemetry_process_propagator`.
 * Trace Oban's engine, notifier and peer work (`oban.engine.fetch_jobs`, `oban.engine.complete_job`,
   `oban.peer.election`, ...) as internal spans, so the queries Oban makes have a parent span instead
   of each starting its own trace. Off by default, since Oban polls every queue on every node; turn it on with `internal: []`.
@@ -44,12 +45,10 @@
   deprecate in its favor. The queue metrics and `messaging.process.duration` already did.
 * `messaging.message.id` is the job id as a string, as semantic conventions type it, on both the
   `send` and `process` spans. It was an integer.
+* `OpentelemetryOban.insert` gives the `send` span of a rejected insert an error status and
+  `error.type: _OTHER`, as the `insert: []` handler does. It left the status unset.
 
 ### Fixed
-
-* A rejected insert (an invalid changeset) ends its `send` span with `error.type: _OTHER` and an
-  error status. It used to leave the span open and the caller's process stuck inside it. The
-  insert span handlers end their span even if setting its attributes raises.
 
 * Stop crashing and detaching the job handler for jobs run with `testing: :inline`.
   Such jobs are never persisted, so their `inserted_at`, `scheduled_at` and

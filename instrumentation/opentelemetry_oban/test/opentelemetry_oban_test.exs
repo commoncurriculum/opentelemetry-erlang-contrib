@@ -481,6 +481,17 @@ defmodule OpentelemetryObanTest do
     refute_received {:span, span(name: "process TestJob")}
   end
 
+  test "OpentelemetryOban.insert/2 records a rejected insert as an error, like the insert handler" do
+    assert {:error, _changeset} = OpentelemetryOban.insert(TestJob.new(%{}, max_attempts: -1))
+
+    expected_status = OpenTelemetry.status(:error)
+
+    assert_receive {:span,
+                    span(name: "send TestJob", status: ^expected_status, attributes: attributes)}
+
+    assert %{"error.type": :_OTHER} = :otel_attributes.map(attributes)
+  end
+
   test "tracing information is propagated when using insert_all/2" do
     OpentelemetryOban.insert_all([
       TestJob.new(%{}),

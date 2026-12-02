@@ -161,6 +161,7 @@ defmodule OpentelemetryOban do
           {:ok, job}
 
         other ->
+          record_rejected_insert(OpenTelemetry.Tracer.current_span_ctx())
           other
       end
     end
@@ -267,6 +268,17 @@ defmodule OpentelemetryOban do
       |> Enum.into(meta)
 
     Changeset.change(changeset, %{meta: new_meta})
+  end
+
+  @doc false
+  def record_rejected_insert(ctx) do
+    Span.set_attribute(
+      ctx,
+      ErrorAttributes.error_type(),
+      ErrorAttributes.error_type_values().other
+    )
+
+    Span.set_status(ctx, OpenTelemetry.status(:error))
   end
 
   @doc false
