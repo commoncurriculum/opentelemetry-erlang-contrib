@@ -10,10 +10,6 @@
 -export([setup/0, setup/1]).
 -ignore_xref([setup/0, setup/1, setup/2]).
 
--ifdef(TEST).
--export([msacc_observations/1]).
--endif.
-
 -include_lib("opentelemetry_api_experimental/include/otel_meter.hrl").
 
 %%%===================================================================
@@ -297,18 +293,7 @@ setup(Meter, Opts) ->
     ok.
 
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
-    case msacc:available() of
-        true ->
-            ok = opentelemetry_beam_msacc:want(),
-            Instruments = [otel_meter:create_observable_counter(
-                             Meter, Name, #{description => Description, unit => 's'})
-                           || {_, Name, Description} <- msacc_metrics()],
-            otel_meter:register_callback(Meter, Instruments, fun vm_msacc_counters/1,
-                                         opentelemetry_beam_msacc:new_totals()),
-            ok;
-        _ ->
-            ok
-    end;
+    opentelemetry_beam_msacc:setup(Meter);
 setup_microstate_metrics(_, _) ->
     ok.
 
@@ -448,44 +433,3 @@ vm_memory_gauges(_) ->
        {?gv(code, Data), #{'beam.memory.type' => code}},
        {?gv(ets, Data), #{'beam.memory.type' => ets}},
        {memory_other(Data), #{'beam.memory.type' => other}}]}].
-
-vm_msacc_counters(Totals) ->
-    msacc_observations(opentelemetry_beam_msacc:counters(Totals)).
-
-%% A thread type a later VM adds has no instrument and is skipped.
-msacc_observations(Counters) ->
-    SecondAsPerfCounter = erlang:convert_time_unit(1, second, perf_counter),
-    ByMetric =
-        maps:fold(
-          fun({Type, Id, Counter}, Value, Acc) ->
-                  case msacc_metric_name(Type) of
-                      undefined ->
-                          Acc;
-                      MetricName ->
-                          Point = {Value / SecondAsPerfCounter,
-                                   #{'beam.cpu.logical_number' => Id, 'beam.cpu.work' => Counter}},
-                          maps:update_with(MetricName, fun(Points) -> [Point | Points] end, [Point], Acc)
-                  end
-          end, #{}, Counters),
-    maps:to_list(ByMetric).
-
-msacc_metric_name(Type) ->
-    case lists:keyfind(Type, 1, msacc_metrics()) of
-        {Type, Name, _} -> Name;
-        false -> undefined
-    end.
-
-msacc_metrics() ->
-    [{async, 'beam.cpu.async.time',
-      <<"Async threads are used by various linked-in drivers (mainly the file drivers) do "
-        "offload non-CPU intensive work. See erl +A for more details.">>},
-     {aux, 'beam.cpu.aux.time',
-      <<"Takes care of any work that is not specifically assigned to a scheduler.">>},
-     {dirty_cpu_scheduler, 'beam.cpu.dirty_cpu_scheduler.time',
-      <<"The threads for long running cpu intensive work. See erl +SDcpu for more details.">>},
-     {dirty_io_scheduler, 'beam.cpu.dirty_io_scheduler.time',
-      <<"The threads for long running I/O work. See erl +SDio for more details.">>},
-     {poll, 'beam.cpu.poll.time',
-      <<"Does the IO polling for the emulator. See erl +IOt for more details.">>},
-     {scheduler, 'beam.cpu.scheduler.time',
-      <<"The main execution threads that do most of the work. See erl +S for more details.">>}].

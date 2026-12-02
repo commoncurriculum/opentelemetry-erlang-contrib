@@ -2,73 +2,83 @@
 
 -behaviour(gen_server).
 
--export([start_link/0, want/0, new_totals/0, counters/1]).
--export([init/1, handle_call/3, handle_cast/2, terminate/2]).
+-export([setup/1, start_link/0]).
+-export([init/1, handle_call/3, handle_cast/2]).
+
+-export_type([collector/0]).
 
 -ifdef(TEST).
--export([gains/2]).
+-export([gains/2, observations/1]).
 -endif.
 
--define(WANTED, msacc_opt_in).
+-define(OPT_IN, msacc_opt_in).
+
+-type key() :: {Type :: atom(), Id :: non_neg_integer(), State :: atom()}.
+-opaque collector() :: {#{key() => pos_integer()}, PreviousSample :: atomics:atomics_ref(),
+                        Totals :: atomics:atomics_ref()}.
+
+setup(Meter) ->
+    case msacc:available() of
+        true ->
+            ok = application:set_env(opentelemetry_beam, ?OPT_IN, true),
+            keep_accounting_on(),
+            Instruments = [otel_meter:create_observable_counter(
+                             Meter, Name, #{description => Description, unit => 's'})
+                           || {_, Name, Description} <- instruments()],
+            otel_meter:register_callback(Meter, Instruments, fun observe/1, new_collector()),
+            ok;
+        false ->
+            ok
+    end.
 
 start_link() ->
     gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
-want() ->
-    ok = application:set_env(opentelemetry_beam, ?WANTED, true),
-    try
-        gen_server:call(?MODULE, turn_on)
-    catch
-        exit:_ -> ok
-    end.
+init([]) ->
+    case application:get_env(opentelemetry_beam, ?OPT_IN, false) of
+        true -> keep_accounting_on();
+        false -> ok
+    end,
+    {ok, undefined}.
+
+handle_call({totals, {Index, PreviousSample, Totals}}, _From, State) ->
+    keep_accounting_on(),
+    Sample = maps:with(maps:keys(Index), sample()),
+    Previous = maps:map(fun(_, I) -> atomics:get(PreviousSample, I) end, Index),
+    Gains = gains(Previous, Sample),
+    Reply = maps:map(fun(Key, Value) ->
+                             I = maps:get(Key, Index),
+                             ok = atomics:put(PreviousSample, I, Value),
+                             atomics:add_get(Totals, I, maps:get(Key, Gains))
+                     end, Sample),
+    {reply, Reply, State}.
+
+handle_cast(_Request, State) ->
+    {noreply, State}.
+
+keep_accounting_on() ->
+    _ = erlang:system_flag(microstate_accounting, true),
+    ok.
 
 %% The totals belong to the meter callback that holds them, not to this application, so they
 %% never go backwards across a restart of the application.
-new_totals() ->
+-spec new_collector() -> collector().
+new_collector() ->
     Keys = maps:keys(sample()),
     Index = maps:from_list(lists:zip(Keys, lists:seq(1, length(Keys)))),
     {Index, atomics:new(length(Keys), [{signed, false}]), atomics:new(length(Keys), [{signed, false}])}.
 
-%% perf_counter time per {Type, Id, State}; empty while the server is down.
-counters(Totals) ->
+observe(Collector) ->
+    observations(totals(Collector)).
+
+%% Empty while the server is down.
+-spec totals(collector()) -> #{key() => non_neg_integer()}.
+totals(Collector) ->
     try
-        gen_server:call(?MODULE, {counters, Totals})
+        gen_server:call(?MODULE, {totals, Collector})
     catch
         exit:_ -> #{}
     end.
-
-init([]) ->
-    process_flag(trap_exit, true),
-    case application:get_env(opentelemetry_beam, ?WANTED, false) of
-        true -> {ok, turn_on(false)};
-        false -> {ok, false}
-    end.
-
-handle_call(turn_on, _From, TurnedOn) ->
-    {reply, ok, turn_on(TurnedOn)};
-handle_call({counters, {Index, Previous, Totals}}, _From, TurnedOn) ->
-    Sample = maps:with(maps:keys(Index), sample()),
-    Gains = gains(maps:map(fun(_, I) -> atomics:get(Previous, I) end, Index), Sample),
-    Reply = maps:map(fun(Key, Value) ->
-                             I = maps:get(Key, Index),
-                             ok = atomics:put(Previous, I, Value),
-                             atomics:add_get(Totals, I, maps:get(Key, Gains))
-                     end, Sample),
-    {reply, Reply, TurnedOn}.
-
-handle_cast(_Request, TurnedOn) ->
-    {noreply, TurnedOn}.
-
-terminate(_Reason, true) ->
-    _ = erlang:system_flag(microstate_accounting, false),
-    ok;
-terminate(_Reason, false) ->
-    ok.
-
-turn_on(true) ->
-    true;
-turn_on(false) ->
-    not erlang:system_flag(microstate_accounting, true).
 
 %% msacc:start/1 and msacc:reset/0 zero every counter at once, so one counter below its previous
 %% value means all of them restarted from zero.
@@ -78,7 +88,40 @@ gains(Previous, Sample) ->
                 (Key, Value) -> Value - maps:get(Key, Previous, 0)
              end, Sample).
 
+%% A thread type a later VM adds has no instrument and is skipped.
+observations(Totals) ->
+    SecondAsPerfCounter = erlang:convert_time_unit(1, second, perf_counter),
+    ByName =
+        maps:fold(
+          fun({Type, Id, State}, Value, Acc) ->
+                  case lists:keyfind(Type, 1, instruments()) of
+                      false ->
+                          Acc;
+                      {Type, Name, _} ->
+                          Point = {Value / SecondAsPerfCounter,
+                                   #{'beam.cpu.logical_number' => Id, 'beam.cpu.work' => State}},
+                          maps:update_with(Name, fun(Points) -> [Point | Points] end, [Point], Acc)
+                  end
+          end, #{}, Totals),
+    maps:to_list(ByName).
+
+-spec sample() -> #{key() => non_neg_integer()}.
 sample() ->
     maps:from_list([{{Type, Id, State}, Value}
                     || #{type := Type, id := Id, counters := Counters} <- erlang:statistics(microstate_accounting),
                        {State, Value} <- maps:to_list(Counters)]).
+
+instruments() ->
+    [{async, 'beam.cpu.async.time',
+      <<"Async threads are used by various linked-in drivers (mainly the file drivers) do "
+        "offload non-CPU intensive work. See erl +A for more details.">>},
+     {aux, 'beam.cpu.aux.time',
+      <<"Takes care of any work that is not specifically assigned to a scheduler.">>},
+     {dirty_cpu_scheduler, 'beam.cpu.dirty_cpu_scheduler.time',
+      <<"The threads for long running cpu intensive work. See erl +SDcpu for more details.">>},
+     {dirty_io_scheduler, 'beam.cpu.dirty_io_scheduler.time',
+      <<"The threads for long running I/O work. See erl +SDio for more details.">>},
+     {poll, 'beam.cpu.poll.time',
+      <<"Does the IO polling for the emulator. See erl +IOt for more details.">>},
+     {scheduler, 'beam.cpu.scheduler.time',
+      <<"The main execution threads that do most of the work. See erl +S for more details.">>}].
