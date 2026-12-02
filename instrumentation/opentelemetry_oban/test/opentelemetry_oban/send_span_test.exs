@@ -15,14 +15,7 @@ defmodule OpentelemetryOban.SendSpanTest do
   end
 
   setup do
-    :application.stop(:opentelemetry)
-    :application.set_env(:opentelemetry, :tracer, :otel_tracer_default)
-
-    :application.set_env(:opentelemetry, :processors, [
-      {:otel_batch_processor, %{scheduled_delay_ms: 1, exporter: {:otel_exporter_pid, self()}}}
-    ])
-
-    :application.start(:opentelemetry)
+    TestHelpers.export_spans_to_self()
     TestHelpers.remove_oban_handlers()
 
     start_oban(FailingOban, TestEngineThatFails)
@@ -134,15 +127,32 @@ defmodule OpentelemetryOban.SendSpanTest do
              } = attributes
     end
 
-    test "whose engine returns no job, which still ends the span and returns" do
-      recorded = record_both(& &1.insert(JoblessOban, TestJob.new(%{})))
+    test "whose engine returns no job, recording the insert without job attributes" do
+      {recorded, log} =
+        with_log(fn -> record_both(& &1.insert(JoblessOban, TestJob.new(%{}))) end)
 
+      refute log =~ "OpentelemetryOban"
       assert recorded.result == {:returned, {:ok, :no_job}}
-      assert [%{name: "send TestJob", status: :undefined}] = recorded.spans
+
+      assert [%{name: "send TestJob", status: :undefined, attributes: attributes}] =
+               recorded.spans
+
+      refute Map.has_key?(attributes, :"oban.job.job_id")
+      refute Map.has_key?(attributes, :"error.type")
     end
   end
 
   describe "the wrapper and the insert handler record the same insert!" do
+    test "raises what Oban.insert! raises for each rejection" do
+      for {oban, changeset} <- [
+            {FailingOban, TestJob.new(%{})},
+            {Oban, TestJob.new(%{}, max_attempts: -1)}
+          ] do
+        assert raised(fn -> OpentelemetryOban.insert!(oban, changeset) end) ==
+                 raised(fn -> Oban.insert!(oban, changeset) end)
+      end
+    end
+
     test "ok" do
       recorded = record_both(& &1.insert!(TestJob.new(%{})))
 
@@ -329,12 +339,11 @@ defmodule OpentelemetryOban.SendSpanTest do
       assert_exception(span, Postgrex.Error)
     end
 
-    test "of an improper list" do
+    test "of an improper list, which records no span" do
       recorded = record_both(& &1.insert_all([TestJob.new(%{}) | :improper]))
 
-      assert recorded.result == {:raised, FunctionClauseError}
-      assert [%{name: "send"} = span] = recorded.spans
-      assert_exception(span, FunctionClauseError)
+      assert {:raised, _exception} = recorded.result
+      assert recorded.spans == []
     end
 
     test "of jobs whose worker is not a string, which records no span" do
@@ -441,6 +450,7 @@ defmodule OpentelemetryOban.SendSpanTest do
   end
 
   defp record(oban, setup_opts, insert) do
+    refute_received {:span, _leaked}
     TestHelpers.remove_oban_handlers()
     OpentelemetryOban.setup(setup_opts)
 
@@ -452,7 +462,7 @@ defmodule OpentelemetryOban.SendSpanTest do
         result
       end
 
-    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+    assert_received {:span, span(name: "caller", span_id: caller_span_id)}
     spans = collect_spans()
     assert Enum.all?(spans, &match?(span(parent_span_id: ^caller_span_id), &1))
 
@@ -461,6 +471,16 @@ defmodule OpentelemetryOban.SendSpanTest do
       evaluations: length(collect_evaluations()),
       spans: spans |> Enum.sort_by(&span(&1, :start_time)) |> Enum.map(&readable/1)
     }
+  end
+
+  defp raised(insert) do
+    insert.()
+  rescue
+    exception in Ecto.InvalidChangesetError ->
+      {Ecto.InvalidChangesetError, exception.action, exception.changeset.errors}
+
+    exception ->
+      {exception.__struct__, Exception.message(exception)}
   end
 
   defp attempt(fun) do
@@ -576,7 +596,7 @@ defmodule OpentelemetryOban.SendSpanTest do
       {:span, span(name: "caller")} -> collect_spans()
       {:span, span() = span} -> [span | collect_spans()]
     after
-      100 -> []
+      0 -> []
     end
   end
 

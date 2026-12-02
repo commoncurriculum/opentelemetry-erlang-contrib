@@ -39,10 +39,7 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   def handle_event([:oban, :engine, :insert_all_jobs, :start], _measurements, metadata, _config) do
-    start_span(metadata, fn ->
-      {:ok, describe, _map} = SendSpan.batch(metadata.changesets)
-      describe.()
-    end)
+    start_span(metadata, fn -> SendSpan.start_batch(metadata.changesets) end)
   end
 
   # Oban's stop metadata has the job only when the insert succeeded.
@@ -62,27 +59,25 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   def before_new(args, opts) do
-    ctx =
-      case OpenTelemetry.Tracer.current_span_ctx() do
-        :undefined ->
-          OpentelemetryProcessPropagator.fetch_parent_ctx(
-            length(Process.get(:"$callers", [])),
-            :"$callers"
-          ) || OpenTelemetry.Ctx.get_current()
+    traced_opts =
+      guard(fn ->
+        ctx =
+          case OpenTelemetry.Tracer.current_span_ctx() do
+            :undefined ->
+              OpentelemetryProcessPropagator.fetch_parent_ctx(
+                length(Process.get(:"$callers", [])),
+                :"$callers"
+              ) || OpenTelemetry.Ctx.get_current()
 
-        _span_ctx ->
-          OpenTelemetry.Ctx.get_current()
-      end
+            _span_ctx ->
+              OpenTelemetry.Ctx.get_current()
+          end
 
-    carrier = Map.new(:otel_propagator_text_map.inject_from(ctx, []))
-    {:ok, args, Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1))}
-  rescue
-    exception ->
-      Logger.warning(
-        "OpentelemetryOban trace propagation failed: #{Exception.message(exception)}"
-      )
+        carrier = Map.new(:otel_propagator_text_map.inject_from(ctx, []))
+        Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1))
+      end)
 
-      {:ok, args, opts}
+    {:ok, args, traced_opts || opts}
   end
 
   defp ensure_supported_oban! do
@@ -105,7 +100,7 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   defp start_span(metadata, describe) do
-    SendSpan.guard(fn ->
+    guard(fn ->
       {name, attributes} = describe.()
 
       OpentelemetryTelemetry.start_telemetry_span(@tracer_id, name, metadata, %{
@@ -116,7 +111,7 @@ defmodule OpentelemetryOban.InsertHandler do
   end
 
   defp end_span(metadata, record) do
-    SendSpan.guard(fn ->
+    guard(fn ->
       try do
         case OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata) do
           :undefined -> :ok
@@ -126,5 +121,19 @@ defmodule OpentelemetryOban.InsertHandler do
         OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
       end
     end)
+  end
+
+  # Oban calls these callbacks inside the host's insert, and :telemetry detaches a handler that
+  # raises, so a failure here is logged and the insert goes on as it would untraced.
+  defp guard(fun) do
+    fun.()
+  catch
+    kind, reason ->
+      Logger.warning(
+        "OpentelemetryOban insert tracing failed: " <>
+          Exception.format_banner(kind, reason, __STACKTRACE__)
+      )
+
+      nil
   end
 end

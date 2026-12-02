@@ -21,10 +21,9 @@ defmodule OpentelemetryOban do
   """
 
   alias Ecto.Changeset
-  alias OpentelemetryOban.SendSpan
+  alias OpentelemetryOban.InsertHandler
 
   require Logger
-  require OpenTelemetry.Tracer
 
   @type job_options() ::
           [unquote(NimbleOptions.option_typespec(OpentelemetryOban.JobHandler.options_schema()))]
@@ -148,16 +147,23 @@ defmodule OpentelemetryOban do
     :ok
   end
 
+  defguardp is_stream(value) when is_struct(value, Stream) or is_function(value, 2)
+
+  defguardp is_insertable(changesets)
+            when is_list(changesets) or is_stream(changesets) or is_function(changesets, 1) or
+                   (is_map_key(changesets, :changesets) and is_list(changesets.changesets)) or
+                   (is_map_key(changesets, :changesets) and is_stream(changesets.changesets)) or
+                   (is_map_key(changesets, :changesets) and is_function(changesets.changesets, 1))
+
   def insert(%Changeset{} = changeset, opts), do: insert(Oban, changeset, opts)
 
   def insert(name \\ Oban, changeset, opts \\ [])
 
   def insert(name, %Changeset{} = changeset, opts) do
-    traced(
-      fn -> SendSpan.start(changeset) end,
-      fn -> Oban.insert(name, add_tracing_information_to_meta(changeset), opts) end,
-      &SendSpan.record_insert(&1, changeset, inserted_job(&2))
-    )
+    traced(:insert_job, %{changeset: changeset}, fn ->
+      result = Oban.insert(name, put_trace_context(changeset), opts)
+      {result, job_metadata(result)}
+    end)
   end
 
   def insert(multi, multi_name, changeset_or_fun),
@@ -173,8 +179,8 @@ defmodule OpentelemetryOban do
 
   def insert!(name \\ Oban, changeset, opts \\ [])
 
-  # Oban.insert!/3 raises after Oban's insert telemetry span ends. Raising after the send span
-  # ends, rather than wrapping Oban.insert!/3, records what the insert handler records.
+  # Oban.insert!/3 raises after its insert telemetry ends, so wrapping it would record an
+  # exception the insert handler never sees. This is Oban.insert!/3's body from 2.17.0 to 2.24.2.
   def insert!(name, %Changeset{} = changeset, opts) do
     case insert(name, changeset, opts) do
       {:ok, job} ->
@@ -188,28 +194,20 @@ defmodule OpentelemetryOban do
     end
   end
 
-  def insert_all(changesets), do: insert_all(Oban, changesets, [])
+  def insert_all(changesets, opts) when is_insertable(changesets),
+    do: insert_all(Oban, changesets, opts)
 
-  def insert_all(changesets_or_name, opts_or_changesets) do
-    case SendSpan.batch(changesets_or_name) do
-      {:ok, _describe, _map} -> insert_all(Oban, changesets_or_name, opts_or_changesets)
-      :error -> insert_all(changesets_or_name, opts_or_changesets, [])
-    end
+  def insert_all(name \\ Oban, changesets, opts \\ [])
+
+  def insert_all(name, changesets, opts) when is_insertable(changesets) and is_list(opts) do
+    traced(:insert_all_jobs, %{changesets: changesets}, fn ->
+      jobs = Oban.insert_all(name, map_changesets(changesets, &put_trace_context/1), opts)
+      {jobs, %{jobs: jobs}}
+    end)
   end
 
-  def insert_all(name, changesets, opts) do
-    case is_list(opts) and SendSpan.batch(changesets) do
-      {:ok, describe, map} ->
-        traced(
-          describe,
-          fn -> Oban.insert_all(name, map.(&add_tracing_information_to_meta/1), opts) end,
-          &SendSpan.record_insert_all/2
-        )
-
-      _multi_or_not_insertable ->
-        Oban.insert_all(name, changesets, opts)
-    end
-  end
+  def insert_all(multi_or_name, multi_name_or_changesets, changesets_or_opts),
+    do: Oban.insert_all(multi_or_name, multi_name_or_changesets, changesets_or_opts)
 
   def insert_all(name_or_multi, multi_or_name, changesets, opts_or_changesets),
     do: Oban.insert_all(name_or_multi, multi_or_name, changesets, opts_or_changesets)
@@ -241,51 +239,52 @@ defmodule OpentelemetryOban do
     end
   end
 
-  defp add_tracing_information_to_meta(%Changeset{} = changeset) do
+  defp map_changesets(%{changesets: changesets} = wrapper, fun),
+    do: %{wrapper | changesets: map_changesets(changesets, fun)}
+
+  defp map_changesets([changeset | rest], fun), do: [fun.(changeset) | map_changesets(rest, fun)]
+
+  defp map_changesets(changesets_fun, fun) when is_function(changesets_fun, 1),
+    do: fn changes -> map_changesets(changesets_fun.(changes), fun) end
+
+  defp map_changesets(stream, fun) when is_stream(stream), do: Stream.map(stream, fun)
+
+  defp map_changesets(empty_or_improper_tail, _fun), do: empty_or_improper_tail
+
+  defp put_trace_context(%Changeset{} = changeset) do
     case Changeset.get_field(changeset, :meta) do
-      nil -> put_trace_context(changeset, %{})
-      meta when is_map(meta) and not is_struct(meta) -> put_trace_context(changeset, meta)
-      _unexpected -> changeset
-    end
-  rescue
-    exception ->
-      Logger.warning(
-        "OpentelemetryOban trace propagation failed: #{Exception.message(exception)}"
-      )
+      meta when is_nil(meta) or (is_map(meta) and not is_struct(meta)) ->
+        carrier = Map.new(:otel_propagator_text_map.inject([]))
+        Changeset.change(changeset, meta: Map.merge(meta || %{}, carrier))
 
-      changeset
-  end
-
-  defp add_tracing_information_to_meta(not_a_changeset), do: not_a_changeset
-
-  defp put_trace_context(changeset, meta) do
-    carrier = Map.new(:otel_propagator_text_map.inject([]))
-    Changeset.change(changeset, %{meta: Map.merge(meta, carrier)})
-  end
-
-  defp inserted_job({:ok, job}), do: job
-  defp inserted_job(_not_inserted), do: nil
-
-  defp traced(describe, insert, record) do
-    case SendSpan.guard(describe) do
-      {:ok, {name, attributes}} ->
-        OpenTelemetry.Tracer.with_span name, attributes: attributes, kind: :producer do
-          ctx = OpenTelemetry.Tracer.current_span_ctx()
-
-          try do
-            result = insert.()
-            SendSpan.guard(fn -> record.(ctx, result) end)
-            result
-          catch
-            kind, reason ->
-              stacktrace = __STACKTRACE__
-              SendSpan.guard(fn -> SendSpan.record_exception(ctx, kind, reason, stacktrace) end)
-              :erlang.raise(kind, reason, stacktrace)
-          end
-        end
-
-      :error ->
-        insert.()
+      _not_a_map ->
+        changeset
     end
   end
+
+  defp put_trace_context(not_a_changeset), do: not_a_changeset
+
+  defp job_metadata({:ok, job}), do: %{job: job}
+  defp job_metadata(_not_inserted), do: %{}
+
+  # The wrapper reports its insert to the insert handler the way Oban's insert telemetry does, so
+  # both record a send span the same way.
+  defp traced(event, metadata, insert) do
+    metadata = Map.put(metadata, :telemetry_span_context, make_ref())
+    report(event, :start, metadata)
+
+    try do
+      {result, stop_metadata} = insert.()
+      report(event, :stop, Map.merge(metadata, stop_metadata))
+      result
+    catch
+      kind, reason ->
+        exception = %{kind: kind, reason: reason, stacktrace: __STACKTRACE__}
+        report(event, :exception, Map.merge(metadata, exception))
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp report(event, stage, metadata),
+    do: InsertHandler.handle_event([:oban, :engine, event, stage], %{}, metadata, [])
 end
