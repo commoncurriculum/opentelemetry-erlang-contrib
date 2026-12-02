@@ -15,11 +15,11 @@
 * Depends on `runtime_tools`, which provides the `scheduler` and `msacc` modules.
 * `beam.process.context_switches` is a counter read from `erlang:statistics(context_switches)`.
   It read `erlang:system_info(context_switches)`, which does not exist, so it was never reported.
-* The `msacc` opt-in turns microstate accounting on, if it is off, and the application turns it
-  off when it stops if it turned it on. The `beam.cpu.*.time` counters are totals kept by the
-  application: they never go backwards when something resets the VM's counters
-  (`msacc:start/1`) or the process keeping them restarts, and they stop advancing while something
-  else has accounting off.
+* With the `msacc` opt-in set up, the application turns microstate accounting on whenever it
+  starts, also when `setup/1` ran before it, and turns it off when it stops if it turned it on.
+  The `beam.cpu.*.time` counters are totals kept with the registered callback: they never go
+  backwards when something resets the VM's counters (`msacc:start/1`, `msacc:reset/0`) or the
+  application restarts, and they stop advancing while something else has accounting off.
 * A `max_heap_size_bytes` the VM rejects as a maximum heap size is ignored with a warning instead
   of stopping the application.
 * Memory attributes use `beam.memory.type` (`system`, `processes`, `atom`, `binary`, `code`,

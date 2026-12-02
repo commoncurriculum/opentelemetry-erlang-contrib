@@ -62,11 +62,13 @@ opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
 ...
 ```
 
-Setting up the opt-in turns microstate accounting on if it is off, and stopping the application
-turns it off again only if the opt-in turned it on. Collection never turns it on: while something
-else has it off (`msacc:stop/0`, or `msacc:start/1` once its time is up), the `beam.cpu.*.time`
-counters stop advancing. They never go backwards, also across a reset (`msacc:start/1` resets the
-VM's counters) or a restart of the process that keeps them.
+While the application runs with the opt-in set up, it keeps microstate accounting on: it turns it
+on when it starts (or when `setup/1` is called, if it is already running) and, when it stops, turns
+it off again only if it was the one that turned it on. Collection never turns it on: while
+something else has it off (`msacc:stop/0`, or `msacc:start/1` once its time is up), the
+`beam.cpu.*.time` counters stop advancing, and nothing is reported while the application is
+stopped. They never go backwards, also across a reset (`msacc:start/1` resets the VM's counters)
+or a restart of the application.
 
 `beam.cpu.time`, the CPU time of every thread in the runtime system (`erlang:statistics(runtime)`), is opt-in too:
 

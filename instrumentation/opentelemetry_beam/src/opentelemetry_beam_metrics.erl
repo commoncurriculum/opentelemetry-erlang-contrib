@@ -299,42 +299,12 @@ setup(Meter, Opts) ->
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
     case msacc:available() of
         true ->
-            ok = opentelemetry_beam_msacc:enable(),
-            Instruments =
-                [otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.async.time',
-                   #{description => <<"Async threads are used by various linked-in drivers "
-                                      "(mainly the file drivers) do offload non-CPU intensive "
-                                      "work. See erl +A for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.aux.time',
-                   #{description => <<"Takes care of any work that is not specifically "
-                                      "assigned to a scheduler.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.dirty_cpu_scheduler.time',
-                   #{description => <<"The threads for long running cpu intensive work. "
-                                      "See erl +SDcpu for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.dirty_io_scheduler.time',
-                   #{description => <<"The threads for long running I/O work. "
-                                      "See erl +SDio for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.poll.time',
-                   #{description => <<"Does the IO polling for the emulator. "
-                                      "See erl +IOt for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.scheduler.time',
-                   #{description => <<"The main execution threads that do most of the work. "
-                                      "See erl +S for more details.">>,
-                     unit => 's'})
-                ],
-
-            otel_meter:register_callback(Meter, Instruments, fun vm_msacc_counters/1, []),
+            ok = opentelemetry_beam_msacc:want(),
+            Instruments = [otel_meter:create_observable_counter(
+                             Meter, Name, #{description => Description, unit => 's'})
+                           || {_, Name, Description} <- msacc_metrics()],
+            otel_meter:register_callback(Meter, Instruments, fun vm_msacc_counters/1,
+                                         opentelemetry_beam_msacc:new_totals()),
             ok;
         _ ->
             ok
@@ -479,8 +449,8 @@ vm_memory_gauges(_) ->
        {?gv(ets, Data), #{'beam.memory.type' => ets}},
        {memory_other(Data), #{'beam.memory.type' => other}}]}].
 
-vm_msacc_counters(_) ->
-    msacc_observations(opentelemetry_beam_msacc:counters()).
+vm_msacc_counters(Totals) ->
+    msacc_observations(opentelemetry_beam_msacc:counters(Totals)).
 
 %% A thread type a later VM adds has no instrument and is skipped.
 msacc_observations(Counters) ->
@@ -499,10 +469,23 @@ msacc_observations(Counters) ->
           end, #{}, Counters),
     maps:to_list(ByMetric).
 
-msacc_metric_name(async) -> 'beam.cpu.async.time';
-msacc_metric_name(aux) -> 'beam.cpu.aux.time';
-msacc_metric_name(dirty_cpu_scheduler) -> 'beam.cpu.dirty_cpu_scheduler.time';
-msacc_metric_name(dirty_io_scheduler) -> 'beam.cpu.dirty_io_scheduler.time';
-msacc_metric_name(poll) -> 'beam.cpu.poll.time';
-msacc_metric_name(scheduler) -> 'beam.cpu.scheduler.time';
-msacc_metric_name(_) -> undefined.
+msacc_metric_name(Type) ->
+    case lists:keyfind(Type, 1, msacc_metrics()) of
+        {Type, Name, _} -> Name;
+        false -> undefined
+    end.
+
+msacc_metrics() ->
+    [{async, 'beam.cpu.async.time',
+      <<"Async threads are used by various linked-in drivers (mainly the file drivers) do "
+        "offload non-CPU intensive work. See erl +A for more details.">>},
+     {aux, 'beam.cpu.aux.time',
+      <<"Takes care of any work that is not specifically assigned to a scheduler.">>},
+     {dirty_cpu_scheduler, 'beam.cpu.dirty_cpu_scheduler.time',
+      <<"The threads for long running cpu intensive work. See erl +SDcpu for more details.">>},
+     {dirty_io_scheduler, 'beam.cpu.dirty_io_scheduler.time',
+      <<"The threads for long running I/O work. See erl +SDio for more details.">>},
+     {poll, 'beam.cpu.poll.time',
+      <<"Does the IO polling for the emulator. See erl +IOt for more details.">>},
+     {scheduler, 'beam.cpu.scheduler.time',
+      <<"The main execution threads that do most of the work. See erl +S for more details.">>}].

@@ -31,6 +31,9 @@ all() ->
         msacc_stopping_the_app_leaves_accounting_it_did_not_turn_on,
         msacc_collection_never_turns_accounting_back_on,
         msacc_counters_never_go_backwards_across_a_reset_or_a_restart,
+        msacc_restarting_the_app_after_a_reset_keeps_totals_and_turns_accounting_back_on,
+        msacc_a_reset_restarts_every_counter_from_zero,
+        msacc_setup_before_the_app_starts_turns_accounting_on_once_it_runs,
         depends_on_runtime_tools,
         metrics_survive_the_scheduler_server_being_down,
         metrics_survive_the_msacc_server_being_down,
@@ -64,7 +67,7 @@ init_per_testcase(_, Config) ->
     Config.
 
 end_per_testcase(_, _Config) ->
-    ok.
+    application:unset_env(opentelemetry_beam, msacc_opt_in).
 
 counts_against_limits(_Config) ->
     Metrics = collect(),
@@ -395,6 +398,50 @@ msacc_counters_never_go_backwards_across_a_reset_or_a_restart(_Config) ->
         erlang:system_flag(microstate_accounting, false)
     end.
 
+msacc_restarting_the_app_after_a_reset_keeps_totals_and_turns_accounting_back_on(_Config) ->
+    false = erlang:system_flag(microstate_accounting, false),
+    ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+    try
+        timer:sleep(300),
+        Before = scheduler_time(),
+        _ = msacc:reset(),
+        timer:sleep(50),
+        AfterReset = scheduler_time(),
+        restart_opentelemetry_beam(),
+        ?assert(accounting_on()),
+        AfterRestart = scheduler_time(),
+        _ = [erlang:phash2(lists:seq(1, 100000)) || _ <- lists:seq(1, 50)],
+        timer:sleep(50),
+        Later = scheduler_time(),
+        assert_no_decrease(Before, AfterReset),
+        assert_no_decrease(AfterReset, AfterRestart),
+        assert_no_decrease(AfterRestart, Later),
+        ?assert(lists:sum(maps:values(Later)) > lists:sum(maps:values(AfterRestart)))
+    after
+        erlang:system_flag(microstate_accounting, false)
+    end.
+
+msacc_a_reset_restarts_every_counter_from_zero(_Config) ->
+    ?assertEqual(#{busy => 10, rare => 7},
+                 opentelemetry_beam_msacc:gains(#{busy => 100, rare => 5}, #{busy => 10, rare => 7})),
+    ?assertEqual(#{busy => 50, rare => 2},
+                 opentelemetry_beam_msacc:gains(#{busy => 100, rare => 5}, #{busy => 150, rare => 7})).
+
+msacc_setup_before_the_app_starts_turns_accounting_on_once_it_runs(_Config) ->
+    ok = application:stop(opentelemetry_beam),
+    false = erlang:system_flag(microstate_accounting, false),
+    try
+        ok = opentelemetry_beam_metrics:setup(#{opt_in => #{msacc => true}}),
+        ?assertNot(accounting_on()),
+        {ok, _} = application:ensure_all_started(opentelemetry_beam),
+        ?assert(accounting_on()),
+        _ = [erlang:phash2(lists:seq(1, 100000)) || _ <- lists:seq(1, 50)],
+        ?assert(lists:sum(maps:values(scheduler_time())) > 0)
+    after
+        erlang:system_flag(microstate_accounting, false),
+        {ok, _} = application:ensure_all_started(opentelemetry_beam)
+    end.
+
 restart_opentelemetry_beam() ->
     ok = application:stop(opentelemetry_beam),
     {ok, _} = application:ensure_all_started(opentelemetry_beam).
@@ -510,9 +557,10 @@ largest_system_max_heap_size(Accepted, Rejected) when Rejected - Accepted =:= 1 
     Accepted;
 largest_system_max_heap_size(Accepted, Rejected) ->
     Size = (Accepted + Rejected) div 2,
-    case catch erlang:system_flag(max_heap_size, #{size => Size, kill => false}) of
-        {'EXIT', {badarg, _}} -> largest_system_max_heap_size(Accepted, Size);
+    try erlang:system_flag(max_heap_size, #{size => Size, kill => false}) of
         _ -> largest_system_max_heap_size(Size, Rejected)
+    catch
+        error:badarg -> largest_system_max_heap_size(Accepted, Size)
     end.
 
 assert_max_heap_size_ignored(Bytes, OtherOptions) ->
