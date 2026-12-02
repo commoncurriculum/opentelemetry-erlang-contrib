@@ -58,7 +58,7 @@ init_per_suite(Config) ->
     ]),
     {ok, _} = application:ensure_all_started(opentelemetry_experimental),
     {ok, _} = application:ensure_all_started(opentelemetry_beam),
-    Config.
+    [{max_heap_size, erlang:system_info(max_heap_size)} | Config].
 
 end_per_suite(_Config) ->
     application:stop(opentelemetry_beam),
@@ -74,7 +74,11 @@ init_per_testcase(_, Config) ->
     ok = opentelemetry_beam_metrics:setup(),
     Config.
 
-end_per_testcase(_, _Config) ->
+end_per_testcase(_, Config) ->
+    _ = [logger:remove_handler(Id) || #{id := Id, module := ?MODULE} <- logger:get_handler_config()],
+    restart_with_monitor_options([]),
+    _ = erlang:system_monitor(undefined),
+    _ = erlang:system_flag(max_heap_size, proplists:get_value(max_heap_size, Config)),
     case erlang:system_flag(microstate_accounting, false) of
         false -> ok;
         true -> {fail, microstate_accounting_left_on}
@@ -137,8 +141,11 @@ persistent_terms(_Config) ->
     ok.
 
 dets_count_never_starts_the_dets_server(Config) ->
-    _ = supervisor:terminate_child(kernel_safe_sup, dets),
-    _ = supervisor:terminate_child(kernel_safe_sup, dets_sup),
+    %% dets restarts its server with start_child, which fails while a terminated spec is present.
+    [begin
+         _ = supervisor:terminate_child(kernel_safe_sup, Id),
+         _ = supervisor:delete_child(kernel_safe_sup, Id)
+     end || Id <- [dets, dets_sup]],
     ?assertEqual(undefined, whereis(dets)),
     ?assertEqual(0, single_value('beam.dets.count', collect())),
     ?assertEqual(undefined, whereis(dets)),
@@ -162,7 +169,7 @@ large_heap(_Config) ->
                              receive stop -> length(Big) end
                      end),
     Parent = receive {parent, P} -> P end,
-    {Attributes, Links} = receive_span(<<"beam.process.large_heap">>),
+    {Attributes, Links} = receive_span(<<"beam.process.large_heap">>, Pid),
     Pid ! stop,
     stop_system_monitor(large_heap_bytes),
     ?assertEqual([{Parent#span_ctx.trace_id, Parent#span_ctx.span_id}],
@@ -180,20 +187,21 @@ large_heap(_Config) ->
 large_heap_memory_counts_the_off_heap_message_queue(_Config) ->
     start_system_monitor(large_heap_bytes, 20000000),
     Self = self(),
-    Pid = spawn_link(fun() ->
-                             _ = process_flag(message_queue_data, off_heap),
-                             Self ! queue_off_heap,
-                             receive build -> ok end,
-                             Big = lists:seq(1, 1500000),
-                             erlang:garbage_collect(),
-                             receive stop -> length(Big) end
-                     end),
+    %% A minimum heap over the threshold makes the one collection report large_heap, without the
+    %% seconds a loaded host can spend growing a heap that large.
+    Pid = spawn_opt(fun() ->
+                            _ = process_flag(message_queue_data, off_heap),
+                            Self ! queue_off_heap,
+                            receive collect -> ok end,
+                            erlang:garbage_collect(),
+                            receive stop -> ok end
+                    end, [link, {min_heap_size, 20000000 div erlang:system_info(wordsize)}]),
     receive queue_off_heap -> ok end,
     Message = lists:seq(1, 25000),
     [Pid ! {filler, Message} || _ <- lists:seq(1, 200)],
     QueuedBytes = 200 * erts_debug:flat_size(Message) * erlang:system_info(wordsize),
-    Pid ! build,
-    {Attributes, _} = receive_span(<<"beam.process.large_heap">>),
+    Pid ! collect,
+    {Attributes, _} = receive_span(<<"beam.process.large_heap">>, Pid),
     unlink(Pid),
     exit(Pid, kill),
     stop_system_monitor(large_heap_bytes),
@@ -206,7 +214,7 @@ large_heap_memory_counts_the_off_heap_message_queue(_Config) ->
 long_gc(_Config) ->
     start_system_monitor(long_gc_ms, 1),
     Pid = spawn_link(fun() -> collect_large_heap(opentelemetry_beam_long_gc) end),
-    {Attributes, _} = receive_span(<<"beam.process.long_gc">>),
+    {Attributes, _} = receive_span(<<"beam.process.long_gc">>, Pid),
     Pid ! stop,
     stop_system_monitor(long_gc_ms),
     ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_long_gc">>}, Attributes),
@@ -221,7 +229,7 @@ long_schedule(_Config) ->
                              true = ets:insert(Table, [{N} || N <- lists:seq(1, 3000000)]),
                              receive stop -> ok end
                      end),
-    {Attributes, _} = receive_span(<<"beam.process.long_schedule">>),
+    {Attributes, _} = receive_span(<<"beam.process.long_schedule">>, Pid),
     Pid ! stop,
     stop_system_monitor(long_schedule_ms),
     ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_long_schedule">>}, Attributes),
@@ -238,7 +246,7 @@ busy_port(_Config) ->
                         [port_command(Port, binary:copy(<<1>>, 100000)) || _ <- lists:seq(1, 10)]
                 end),
     Port = receive {port, P} -> P end,
-    {Attributes, _} = receive_span(<<"beam.process.busy_port">>),
+    {Attributes, _} = receive_span(<<"beam.process.busy_port">>, Pid),
     exit(Pid, kill),
     try port_close(Port) catch error:badarg -> ok end,
     stop_system_monitor(busy_port),
@@ -260,7 +268,7 @@ long_message_queue(_Config) ->
                                      receive stop -> ok end
                              end),
             [Pid ! {filler, N} || N <- lists:seq(1, 2000)],
-            {Attributes, _} = receive_span(<<"beam.process.long_message_queue">>),
+            {Attributes, _} = receive_span(<<"beam.process.long_message_queue">>, Pid),
             Pid ! stop,
             stop_system_monitor(long_message_queue),
             ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_long_queue">>}, Attributes),
@@ -284,41 +292,43 @@ assert_max_heap_size_span() ->
     Before = erlang:system_info(max_heap_size),
     Words = 10000000 div erlang:system_info(wordsize),
     ok = logger:add_handler(max_heap_size_test, ?MODULE, #{config => #{pid => self()}}),
-    start_system_monitor(max_heap_size_bytes, 10000000),
-    ?assertEqual(undefined, erlang:system_monitor()),
-    ?assertEqual(#{size => Words, kill => false, error_logger => true, include_shared_binaries => true},
-                 erlang:system_info(max_heap_size)),
-    Self = self(),
-    Pid = spawn_link(fun() ->
-                             true = register(opentelemetry_beam_max_heap, self()),
-                             Parent = otel_tracer:start_span(opentelemetry:get_tracer(), <<"parent">>, #{}),
-                             otel_tracer:set_current_span(Parent),
-                             Self ! {parent, Parent},
-                             Big = lists:seq(1, Words),
-                             erlang:garbage_collect(),
-                             receive stop -> length(Big) end
-                     end),
-    Parent = receive {parent, P} -> P end,
-    {Attributes, Links} = receive_span(<<"beam.process.max_heap_size">>),
-    receive
-        {logged, {Format, [Pid | _]}} ->
-            ?assertNotEqual(nomatch, string:find(Format, "maximum heap size reached"))
-    after 5000 ->
-            ct:fail(max_heap_size_not_logged)
-    end,
-    ok = logger:remove_handler(max_heap_size_test),
-    ?assert(is_process_alive(Pid)),
-    Pid ! stop,
-    stop_system_monitor(max_heap_size_bytes),
-    ?assertEqual([{Parent#span_ctx.trace_id, Parent#span_ctx.span_id}],
-                 [{TraceId, SpanId} || #link{trace_id = TraceId, span_id = SpanId} <- Links]),
-    ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_max_heap">>},
-                 Attributes),
-    ?assertEqual(Words * erlang:system_info(wordsize), maps:get('beam.process.max_heap_size', Attributes)),
-    ?assertEqual(Before, erlang:system_info(max_heap_size)),
-    #{filters := Filters} = logger:get_primary_config(),
-    ?assertNot(lists:keymember(opentelemetry_beam_max_heap_size, 1, Filters)),
-    ok.
+    try
+        start_system_monitor(max_heap_size_bytes, 10000000),
+        ?assertEqual(undefined, erlang:system_monitor()),
+        ?assertEqual(#{size => Words, kill => false, error_logger => true, include_shared_binaries => true},
+                     erlang:system_info(max_heap_size)),
+        Self = self(),
+        Pid = spawn_link(fun() ->
+                                 true = register(opentelemetry_beam_max_heap, self()),
+                                 Parent = otel_tracer:start_span(opentelemetry:get_tracer(), <<"parent">>, #{}),
+                                 otel_tracer:set_current_span(Parent),
+                                 Self ! {parent, Parent},
+                                 Big = lists:seq(1, Words),
+                                 erlang:garbage_collect(),
+                                 receive stop -> length(Big) end
+                         end),
+        Parent = receive {parent, P} -> P end,
+        {Attributes, Links} = receive_span(<<"beam.process.max_heap_size">>, Pid),
+        receive
+            {logged, {Format, [Pid | _]}} ->
+                ?assertNotEqual(nomatch, string:find(Format, "maximum heap size reached"))
+        after 5000 ->
+                ct:fail(max_heap_size_not_logged)
+        end,
+        ?assert(is_process_alive(Pid)),
+        Pid ! stop,
+        stop_system_monitor(max_heap_size_bytes),
+        ?assertEqual([{Parent#span_ctx.trace_id, Parent#span_ctx.span_id}],
+                     [{TraceId, SpanId} || #link{trace_id = TraceId, span_id = SpanId} <- Links]),
+        ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_max_heap">>},
+                     Attributes),
+        ?assertEqual(Words * erlang:system_info(wordsize), maps:get('beam.process.max_heap_size', Attributes)),
+        ?assertEqual(Before, erlang:system_info(max_heap_size)),
+        #{filters := Filters} = logger:get_primary_config(),
+        ?assertNot(lists:keymember(opentelemetry_beam_max_heap_size, 1, Filters))
+    after
+        _ = logger:remove_handler(max_heap_size_test)
+    end.
 
 log(#{msg := Msg}, #{config := #{pid := Pid}}) ->
     Pid ! {logged, Msg}.
@@ -344,12 +354,18 @@ stop_system_monitor(Key) ->
     application:unset_env(opentelemetry_beam, Key),
     {ok, _} = application:ensure_all_started(opentelemetry_beam).
 
-receive_span(Name) ->
+receive_span(Name, Pid) ->
+    receive_span(Name, list_to_binary(pid_to_list(Pid)), erlang:monotonic_time(millisecond) + 30000).
+
+receive_span(Name, Pid, Deadline) ->
     receive
         {span, #span{name = Name, attributes = Attributes, links = Links}} ->
-            {otel_attributes:map(Attributes), otel_links:list(Links)}
-    after 30000 ->
-            ct:fail({no_span, Name})
+            case otel_attributes:map(Attributes) of
+                #{'beam.process.pid' := Pid} = Map -> {Map, otel_links:list(Links)};
+                _ -> receive_span(Name, Pid, Deadline)
+            end
+    after max(0, Deadline - erlang:monotonic_time(millisecond)) ->
+            ct:fail({no_span, Name, Pid})
     end.
 
 collect() ->
@@ -652,8 +668,8 @@ the_v4_configuration_keeps_every_behaviour(_Config) ->
                                  erlang:garbage_collect(),
                                  receive stop -> length(Big) end
                          end),
-        {LargeHeap, _} = receive_span(<<"beam.process.large_heap">>),
-        {MaxHeapSize, _} = receive_span(<<"beam.process.max_heap_size">>),
+        {LargeHeap, _} = receive_span(<<"beam.process.large_heap">>, Pid),
+        {MaxHeapSize, _} = receive_span(<<"beam.process.max_heap_size">>, Pid),
         ?assert(is_process_alive(Pid)),
         unlink(Pid),
         Pid ! stop,
