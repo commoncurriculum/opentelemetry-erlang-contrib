@@ -25,8 +25,8 @@ defmodule OpentelemetryPostgrex do
 
     * `db.system.name` - `postgresql`
     * `db.namespace` - the database the connection uses
-    * `db.collection.name` - the query's `:source` option, which Ecto sets; without one, the one
-      table the statement names, with any schema prefix; left out when it names none or several
+    * `db.collection.name` - the one table the statement names, as written there with any schema
+      prefix, else the query's `:source` option, which Ecto sets
     * `db.operation.name` - the command the server reported it ran, such as `INSERT`; left out when
       it reported none
     * `db.query.summary` - each operation of the statement followed by the tables it names, such

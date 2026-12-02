@@ -107,6 +107,20 @@ defmodule OpentelemetryChTest do
     refute Map.has_key?(:otel_attributes.map(attributes), :"db.collection.name")
   end
 
+  test "a statement's one prefixed table wins over the source, which names several", %{
+    conn: conn
+  } do
+    OpentelemetryCh.setup()
+
+    Ch.query!(conn, ~s|SELECT s0."dummy" FROM "system"."one" AS s0|, [], source: "one")
+    assert_receive {:span, span(name: "SELECT system.one", attributes: attributes)}
+    assert %{"db.collection.name": "system.one"} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT name FROM events JOIN system.one ON 1 = 1", [], source: "events")
+    assert_receive {:span, span(name: "SELECT events system.one", attributes: attributes)}
+    assert %{"db.collection.name": "events"} = :otel_attributes.map(attributes)
+  end
+
   test "an insert is named INSERT", %{conn: conn} do
     OpentelemetryCh.setup()
 
