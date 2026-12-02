@@ -38,27 +38,20 @@ jobs:
         run: |
           matrixStringifiedObject="$(jq -c . .github/elixir-test-matrix.json)"
           echo "matrix=$matrixStringifiedObject" >> $GITHUB_OUTPUT
+      - name: Check every package has a test job
+        run: .github/scripts/check-test-jobs.sh elixir .github/workflows/elixir.yml
       - name: Changed packages
         id: changed
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            git diff --name-only --no-renames "$BASE...$HEAD" > changed.txt
-            {
-              awk -F/ '$1 ~ /^(instrumentation|utilities|propagators)$/ && NF > 2 {print $2}' changed.txt
-              if grep -qxE '\.github/(workflows/elixir\.yml|elixir-test-matrix\.json)' changed.txt; then echo all; fi
-            } | sort -u | jq -R . | jq -sc . > packages.json
-          else
-            echo '["all"]' > packages.json
-          fi
-          echo "packages=$(cat packages.json)" >> "$GITHUB_OUTPUT"
+          packages="$(.github/scripts/changed-packages.sh elixir "$BASE" "$HEAD")"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
   opentelemetry-bandit:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_bandit') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_bandit')
     env:
       app: "opentelemetry_bandit"
     defaults:
@@ -102,7 +95,7 @@ jobs:
 
   opentelemetry-broadway:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_broadway') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_broadway')
     env:
       app: "opentelemetry_broadway"
     defaults:
@@ -144,7 +137,7 @@ jobs:
 
   opentelemetry-dataloader:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_dataloader') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_dataloader')
     env:
       app: "opentelemetry_dataloader"
     defaults:
@@ -196,7 +189,7 @@ jobs:
 
   opentelemetry-ecto:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_ecto') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_ecto')
     env:
       app: "opentelemetry_ecto"
     defaults:
@@ -278,7 +271,7 @@ jobs:
 
   opentelemetry-finch:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_finch') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_finch')
     env:
       app: "opentelemetry_finch"
     defaults:
@@ -320,7 +313,7 @@ jobs:
 
   opentelemetry-grpc:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_grpc') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_grpc')
     env:
       app: "opentelemetry_grpc"
       GRPC_VERSION: ${{ matrix.grpc_version }}
@@ -369,7 +362,7 @@ jobs:
 
   opentelemetry-httpoison:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_httpoison') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_httpoison')
     env:
       app: "opentelemetry_httpoison"
     defaults:
@@ -411,7 +404,7 @@ jobs:
 
   opentelemetry-absinthe:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_absinthe') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_absinthe')
     env:
       app: "opentelemetry_absinthe"
     defaults:
@@ -453,7 +446,7 @@ jobs:
 
   opentelemetry-nebulex:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_nebulex') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_nebulex')
     env:
       app: "opentelemetry_nebulex"
       NEBULEX_VERSION: ${{ matrix.nebulex_version }}
@@ -502,7 +495,7 @@ jobs:
 
   opentelemetry-oban:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_oban') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_oban')
     env:
       app: "opentelemetry_oban"
     defaults:
@@ -553,7 +546,7 @@ jobs:
 
   opentelemetry-phoenix:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_phoenix') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_phoenix')
     env:
       app: "opentelemetry_phoenix"
     defaults:
@@ -595,7 +588,7 @@ jobs:
 
   opentelemetry-redix:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_redix') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_redix')
     env:
       app: "opentelemetry_redix"
     defaults:
@@ -641,7 +634,7 @@ jobs:
 
   opentelemetry-req:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_req') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_req')
     env:
       app: "opentelemetry_req"
     defaults:
@@ -683,7 +676,7 @@ jobs:
 
   opentelemetry-sqlcommenter:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_sqlcommenter') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_sqlcommenter')
     env:
       app: "opentelemetry_sqlcommenter"
     defaults:
@@ -725,7 +718,7 @@ jobs:
 
   opentelemetry-telemetry:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_telemetry') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_telemetry')
     env:
       app: "opentelemetry_telemetry"
     defaults:
@@ -767,7 +760,7 @@ jobs:
 
   opentelemetry-process-propagator:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_process_propagator') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_process_propagator')
     env:
       app: "opentelemetry_process_propagator"
     defaults:
@@ -809,7 +802,7 @@ jobs:
 
   opentelemetry-tesla:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_tesla') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_tesla')
     env:
       app: "opentelemetry_tesla"
     defaults:
@@ -851,7 +844,7 @@ jobs:
 
   opentelemetry-xandra:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_xandra') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_xandra')
     env:
       app: "opentelemetry_xandra"
     defaults:
@@ -904,7 +897,7 @@ jobs:
 
   opentelemetry-mongodb-driver:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_mongodb_driver') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_mongodb_driver')
     env:
       app: "opentelemetry_mongodb_driver"
     defaults:
@@ -958,7 +951,7 @@ jobs:
 
   opentelemetry-ch:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_ch') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_ch')
     env:
       app: "opentelemetry_ch"
     defaults:
@@ -1012,7 +1005,7 @@ jobs:
 
   opentelemetry-db-connection:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_db_connection') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_db_connection')
     env:
       app: "opentelemetry_db_connection"
     defaults:
@@ -1074,7 +1067,7 @@ jobs:
 
   opentelemetry-commanded:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_commanded') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_commanded')
     env:
       app: "opentelemetry_commanded"
     defaults:
@@ -1116,7 +1109,7 @@ jobs:
 
   opentelemetry-postgrex:
     needs: [test-matrix]
-    if: contains(fromJson(needs.test-matrix.outputs.packages), 'opentelemetry_postgrex') || contains(fromJson(needs.test-matrix.outputs.packages), 'all')
+    if: contains(fromJSON(needs.test-matrix.outputs.packages), 'opentelemetry_postgrex')
     env:
       app: "opentelemetry_postgrex"
     defaults:
