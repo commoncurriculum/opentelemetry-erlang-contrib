@@ -80,12 +80,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -123,12 +124,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -174,12 +176,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -255,12 +258,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -296,12 +300,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -344,12 +349,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-grpc-${{ matrix.grpc_version }}-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-grpc-${{ matrix.grpc_version }}-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -385,12 +391,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -426,12 +433,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -474,12 +482,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-nebulex-${{ matrix.nebulex_version }}-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-nebulex-${{ matrix.nebulex_version }}-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -524,12 +533,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -565,12 +575,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -610,12 +621,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -651,12 +663,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -692,12 +705,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -733,12 +747,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            utilities/${{ env.app }}/deps
+            utilities/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('utilities/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -774,12 +789,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            propagators/${{ env.app }}/deps
+            propagators/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('propagators/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -815,12 +831,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -867,12 +884,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -920,12 +938,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -973,12 +992,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -1034,12 +1054,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -1075,12 +1096,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
@@ -1130,12 +1152,13 @@ jobs:
           elixir-version: ${{ matrix.elixir_version }}
           rebar3-version: ${{ matrix.rebar3_version }}
       - name: Cache
+        id: deps-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/deps
-            ~/_build
-          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ hashFiles('**/mix.lock') }}
+            instrumentation/${{ env.app }}/deps
+            instrumentation/${{ env.app }}/_build
+          key: ${{ runner.os }}-build-${{ matrix.otp_version }}-${{ matrix.elixir_version }}-v3-${{ env.app }}-${{ hashFiles(format('instrumentation/{0}/mix.lock', env.app)) }}
       - name: Fetch deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: mix deps.get
