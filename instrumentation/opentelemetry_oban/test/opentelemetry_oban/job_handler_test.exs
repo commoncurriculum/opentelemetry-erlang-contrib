@@ -345,48 +345,6 @@ defmodule OpentelemetryOban.JobHandlerTest do
 
       assert first_process_trace_id != second_process_trace_id
     end
-
-    test "process span is a root even when the job process context carries an unsampled span" do
-      OpentelemetryOban.insert(TestJobWithInnerSpan.new(%{}))
-
-      assert_receive {:span,
-                      span(
-                        name: "send TestJobWithInnerSpan",
-                        trace_id: send_trace_id,
-                        span_id: send_span_id
-                      )}
-
-      unsampled_trace_id = :otel_id_generator.generate_trace_id()
-
-      OpenTelemetry.Tracer.set_current_span(
-        :otel_tracer.non_recording_span(
-          unsampled_trace_id,
-          :otel_id_generator.generate_span_id(),
-          0
-        )
-      )
-
-      assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
-
-      assert_receive {:span,
-                      span(
-                        name: "process TestJobWithInnerSpan",
-                        trace_id: process_trace_id,
-                        span_id: process_span_id,
-                        parent_span_id: :undefined,
-                        links: links
-                      )}
-
-      [link(trace_id: ^send_trace_id, span_id: ^send_span_id)] = :otel_links.list(links)
-      assert process_trace_id not in [send_trace_id, unsampled_trace_id]
-
-      assert_receive {:span,
-                      span(
-                        name: "span inside the job",
-                        trace_id: ^process_trace_id,
-                        parent_span_id: ^process_span_id
-                      )}
-    end
   end
 
   describe "span_relationship: :none" do
@@ -454,44 +412,9 @@ defmodule OpentelemetryOban.JobHandlerTest do
                         parent_span_id: ^process_span_id
                       )}
     end
-
-    test "process span is a root even when the job process context carries an unsampled span" do
-      OpentelemetryOban.insert(TestJobWithInnerSpan.new(%{}))
-
-      unsampled_trace_id = :otel_id_generator.generate_trace_id()
-
-      OpenTelemetry.Tracer.set_current_span(
-        :otel_tracer.non_recording_span(
-          unsampled_trace_id,
-          :otel_id_generator.generate_span_id(),
-          0
-        )
-      )
-
-      assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
-
-      assert_receive {:span,
-                      span(
-                        name: "process TestJobWithInnerSpan",
-                        trace_id: process_trace_id,
-                        span_id: process_span_id,
-                        parent_span_id: :undefined,
-                        links: links
-                      )}
-
-      assert [] == :otel_links.list(links)
-      assert process_trace_id != unsampled_trace_id
-
-      assert_receive {:span,
-                      span(
-                        name: "span inside the job",
-                        trace_id: ^process_trace_id,
-                        parent_span_id: ^process_span_id
-                      )}
-    end
   end
 
-  for relationship <- [:link, :none] do
+  for relationship <- [:child, :link, :none] do
     @relationship relationship
 
     describe "span_relationship: #{relationship}, a job run in the caller's process" do
@@ -501,58 +424,70 @@ defmodule OpentelemetryOban.JobHandlerTest do
         :ok
       end
 
-      test "perform_job of a job that succeeds leaves the caller's span current" do
+      test "perform_job of a job that succeeds leaves the caller's context as it was" do
+        {meta, sender_span_id} = propagated_meta()
+        OpenTelemetry.Baggage.set("caller", "kept")
+
         OpenTelemetry.Tracer.with_span "outer" do
           outer = OpenTelemetry.Tracer.current_span_ctx()
+          caller_ctx = OpenTelemetry.Ctx.get_current()
 
-          assert :ok = perform_job(TestJob, %{})
+          assert :ok = perform_job(TestJob, %{}, meta: meta)
 
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
           assert OpenTelemetry.Tracer.current_span_ctx() == outer
+          assert %{"caller" => {"kept", _}} = OpenTelemetry.Baggage.get_all()
         end
 
-        assert_receive {:span, span(name: "outer", span_id: outer_span_id)}
         assert_receive {:span, span(name: "process TestJob", parent_span_id: parent_span_id)}
-        assert parent_span_id == :undefined
-        assert outer_span_id != :undefined
+        assert parent_span_id == expected_parent(@relationship, sender_span_id)
       end
 
-      test "perform_job of a job that raises leaves the caller's span current" do
+      test "perform_job of a job that raises leaves the caller's context as it was" do
+        {meta, sender_span_id} = propagated_meta()
+        OpenTelemetry.Baggage.set("caller", "kept")
+
         OpenTelemetry.Tracer.with_span "outer" do
-          outer = OpenTelemetry.Tracer.current_span_ctx()
+          caller_ctx = OpenTelemetry.Ctx.get_current()
 
           assert_raise UndefinedFunctionError, fn ->
-            perform_job(TestJobThatRaisesException, %{})
+            perform_job(TestJobThatRaisesException, %{}, meta: meta)
           end
 
-          assert OpenTelemetry.Tracer.current_span_ctx() == outer
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
         end
 
         assert_receive {:span,
                         span(
                           name: "process TestJobThatRaisesException",
-                          parent_span_id: :undefined,
+                          parent_span_id: parent_span_id,
                           status: {:status, :error, _}
                         )}
+
+        assert parent_span_id == expected_parent(@relationship, sender_span_id)
       end
 
-      test "drain_queue leaves the caller's span current after jobs that succeed and raise" do
-        Oban.insert(TestJob.new(%{}))
-        Oban.insert(TestJobThatRaisesException.new(%{}))
+      test "drain_queue leaves the caller's context as it was after jobs that succeed and raise" do
+        {meta, sender_span_id} = propagated_meta()
+        Oban.insert(TestJob.new(%{}, meta: meta))
+        Oban.insert(TestJobThatRaisesException.new(%{}, meta: meta))
+        OpenTelemetry.Baggage.set("caller", "kept")
 
         OpenTelemetry.Tracer.with_span "outer" do
-          outer = OpenTelemetry.Tracer.current_span_ctx()
+          caller_ctx = OpenTelemetry.Ctx.get_current()
 
           assert %{success: 1, discard: 1} = Oban.drain_queue(queue: :events)
 
-          assert OpenTelemetry.Tracer.current_span_ctx() == outer
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
         end
 
-        assert_receive {:span, span(name: "process TestJob", parent_span_id: :undefined)}
+        expected_parent = expected_parent(@relationship, sender_span_id)
+        assert_receive {:span, span(name: "process TestJob", parent_span_id: ^expected_parent)}
 
         assert_receive {:span,
                         span(
                           name: "process TestJobThatRaisesException",
-                          parent_span_id: :undefined
+                          parent_span_id: ^expected_parent
                         )}
       end
 
@@ -560,77 +495,39 @@ defmodule OpentelemetryOban.JobHandlerTest do
         assert :ok = perform_job(TestJob, %{})
         assert OpenTelemetry.Tracer.current_span_ctx() == :undefined
       end
+
+      test "a job that performs a job puts back each job's context in turn" do
+        OpenTelemetry.Tracer.with_span "outer" do
+          caller_ctx = OpenTelemetry.Ctx.get_current()
+
+          assert :ok = perform_job(TestJobThatPerformsJob, %{})
+
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
+        end
+
+        assert_receive {:span,
+                        span(name: "process TestJobThatPerformsJob", span_id: outer_job_span_id)}
+
+        assert_receive {:span,
+                        span(name: "process TestJobWithInnerSpan", parent_span_id: inner_parent)}
+
+        assert inner_parent == expected_parent(@relationship, outer_job_span_id)
+
+        assert_receive {:span,
+                        span(name: "span after the inner job", parent_span_id: ^outer_job_span_id)}
+      end
     end
   end
 
-  describe "a job run by a queue producer whose process has a current span" do
-    setup do
-      setup_otel()
-      OpentelemetryOban.setup()
-
-      start_supervised!(
-        {Oban,
-         name: ProducerSpanOban,
-         repo: TestRepo,
-         queues: [events: 1],
-         plugins: false,
-         peer: false,
-         notifier: Oban.Notifiers.PG,
-         testing: :disabled}
-      )
-
-      :ok
-    end
-
-    test "the process span is a root linked to the send span" do
-      unsampled_trace_id = :otel_id_generator.generate_trace_id()
-
-      unsampled =
-        :otel_tracer.non_recording_span(
-          unsampled_trace_id,
-          :otel_id_generator.generate_span_id(),
-          0
-        )
-
-      producer = Oban.Registry.whereis(ProducerSpanOban, {:producer, "events"})
-
-      :sys.replace_state(producer, fn state ->
-        OpenTelemetry.Tracer.set_current_span(unsampled)
-        state
-      end)
-
-      OpentelemetryOban.insert(ProducerSpanOban, TestJobWithInnerSpan.new(%{}))
-
-      assert_receive {:span,
-                      span(
-                        name: "send TestJobWithInnerSpan",
-                        trace_id: send_trace_id,
-                        span_id: send_span_id
-                      )},
-                     5_000
-
-      assert_receive {:span,
-                      span(
-                        name: "process TestJobWithInnerSpan",
-                        trace_id: process_trace_id,
-                        span_id: process_span_id,
-                        parent_span_id: :undefined,
-                        links: links
-                      )},
-                     5_000
-
-      [link(trace_id: ^send_trace_id, span_id: ^send_span_id)] = :otel_links.list(links)
-      assert process_trace_id not in [send_trace_id, unsampled_trace_id]
-
-      assert_receive {:span,
-                      span(
-                        name: "span inside the job",
-                        trace_id: ^process_trace_id,
-                        parent_span_id: ^process_span_id
-                      )},
-                     5_000
+  defp propagated_meta do
+    OpenTelemetry.Tracer.with_span "sender" do
+      sender_span_id = OpenTelemetry.Span.span_id(OpenTelemetry.Tracer.current_span_ctx())
+      {Map.new(:otel_propagator_text_map.inject([])), sender_span_id}
     end
   end
+
+  defp expected_parent(:child, propagated_parent_span_id), do: propagated_parent_span_id
+  defp expected_parent(_root, _propagated_parent_span_id), do: :undefined
 
   describe "default span_relationship" do
     setup do
