@@ -82,9 +82,9 @@ defmodule OpentelemetryObanTest do
   test "meta copied from an old job takes the current trace, not the old job's" do
     old_meta = %{
       "foo" => "bar",
-      "traceparent" => "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-      "tracestate" => "vendor=old",
-      baggage: "old=value"
+      "Traceparent" => "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      tracestate: "vendor=old",
+      BAGGAGE: "old=value"
     }
 
     trace_id =

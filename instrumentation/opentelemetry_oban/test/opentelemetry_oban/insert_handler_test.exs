@@ -206,6 +206,17 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     assert opts[:meta] == %{"traceparent" => traceparent}
   end
 
+  test "the worker hook writes a traceparent into meta that holds only baggage" do
+    OpenTelemetry.Tracer.with_span "caller" do
+      span_ctx = OpenTelemetry.Tracer.current_span_ctx()
+
+      assert {:ok, %{}, opts} =
+               OpentelemetryOban.InsertHandler.before_new(%{}, meta: %{"baggage" => "key=value"})
+
+      assert opts[:meta]["traceparent"] =~ OpenTelemetry.Span.hex_trace_id(span_ctx)
+    end
+  end
+
   test "the worker hook keeps an atom-keyed traceparent and adds no field to it" do
     traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 

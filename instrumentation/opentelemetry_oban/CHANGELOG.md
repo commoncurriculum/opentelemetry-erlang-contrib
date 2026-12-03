@@ -9,9 +9,12 @@
   no longer walks `$callers` itself. Needs `opentelemetry_api` `1.5.2-cc.1` from
   commoncurriculum/opentelemetry-erlang.
 * The `insert/3` wrappers replace any propagator field already in a job's meta (`traceparent`,
-  `tracestate`, `baggage`, under string or atom keys) with the current context's, so meta copied
-  from an old job does not keep the old trace. The worker hook leaves meta that holds any of those
-  fields, under either kind of key, untouched, and otherwise adds the current context's.
+  `tracestate`, `baggage`, in any letter case, under string or atom keys) with the current
+  context's, so meta copied from an old job does not keep the old trace. The worker hook leaves
+  meta that already carries a span context untouched, since Oban Pro re-inserts jobs from
+  processes with no trace context, and otherwise adds the current context's.
+* The job handler reads a propagated context from meta with atom keys as well as string keys.
+  An atom key used to make the propagator fail, log an error and drop the context.
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and
   `send <worker>`, such as `process MyApp.Workers.SendEmail`. A queue name says nothing about the job
   when one queue runs many workers; the queue stays in `messaging.destination.name`. An `insert_all`

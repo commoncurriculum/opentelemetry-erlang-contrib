@@ -45,6 +45,13 @@ MongoDB command, starts its span under `get_current(Caller)`.
 
 ## Dependencies in a consuming app
 
+Each library here declares the fork's `opentelemetry_api` with `override: true`
+because its other dependencies, such as the SDK, the exporter and Hex's
+`opentelemetry_telemetry`, declare the Hex package, and Mix refuses one
+dependency from two sources unless one overrides the other. An app that
+combines these libraries with its own Hex packages meets the same conflict, so
+it declares the override too.
+
 These packages require `opentelemetry_api` `== 1.5.2-cc.1` from the fork, but
 the SDK, the exporter and other Hex packages require the Hex
 `opentelemetry_api`, so the app's own `mix.exs` must override it:

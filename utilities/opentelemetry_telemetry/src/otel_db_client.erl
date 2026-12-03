@@ -39,10 +39,11 @@ start(Module, Key, Attributes, SpanAttributes) ->
     start(Module, Key, Attributes, SpanAttributes, self()).
 
 %% Caller is the process the query runs for, when the driver runs it in another process: the span
-%% is a child of the caller's current span.
+%% is a child of the caller's current or inherited context.
 -spec start(module(), reference(), map(), map(), pid()) -> ok.
 start(Module, Key, Attributes, SpanAttributes, Caller) ->
-    Span = otel_tracer:start_span(otel_ctx:get_current(Caller), tracer(Module), span_name(Attributes), #{
+    Parent = otel_ctx:get_current(Caller),
+    Span = otel_tracer:start_span(Parent, tracer(Module), span_name(Attributes), #{
         kind => client,
         attributes => maps:merge(Attributes, SpanAttributes)
     }),
