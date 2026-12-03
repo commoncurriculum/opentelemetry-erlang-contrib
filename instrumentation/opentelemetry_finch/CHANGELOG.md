@@ -15,6 +15,14 @@
 
 ### Changed
 
+* Open the request span at `[:finch, :request, :start]` and end it at `:stop` or `:exception`,
+  so its parent is the context current when the request starts. Open spans are kept in
+  `opentelemetry_telemetry`'s span store under the event's `telemetry_span_context`, so requests
+  that overlap in one process stay apart, and a span whose process exits before the request
+  ends is ended with `error.type` `_OTHER`. A request that raises now gets a span, with the
+  exception recorded and `error.type` set. Adds a dependency on `opentelemetry_telemetry`, whose
+  application must be started before `setup/1`, and requires telemetry 1.1 or later. The
+  telemetry handler id is now `{OpentelemetryFinch, :request}`.
 * Declare finch as an optional dependency, `>= 0.15.0`
 * Require Elixir 1.12, which `opentelemetry_semantic_conventions` 1.27 already requires
 * Replace deprecated `OpenTelemetry.SemanticConventions.Trace` attributes with `opentelemetry_semantic_conventions` >= v1.27.0 modules (`HTTPAttributes`, `ServerAttributes`, `URLAttributes`)

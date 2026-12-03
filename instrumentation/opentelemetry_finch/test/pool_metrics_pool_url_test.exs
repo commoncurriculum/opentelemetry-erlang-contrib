@@ -17,7 +17,7 @@ defmodule OpentelemetryFinch.PoolMetricsPoolUrlTest do
   end
 
   test "setup with a pool that isn't a URL raises, and registers nothing" do
-    :telemetry.detach({OpentelemetryFinch, :request_stop})
+    :telemetry.detach({OpentelemetryFinch, :request})
 
     error =
       assert_raise ArgumentError, fn ->
@@ -30,7 +30,7 @@ defmodule OpentelemetryFinch.PoolMetricsPoolUrlTest do
              ~s(OpentelemetryFinch pool_metrics pools must be :default or the URL of a configured ) <>
                ~s(Finch pool, like "https://example.com". Got "localhost:4000": )
 
-    assert :telemetry.list_handlers([:finch, :request, :stop]) == []
+    assert :telemetry.list_handlers([:finch, :request]) == []
 
     :otel_meter_server.force_flush()
     refute_receive {:otel_metric, metric(name: :"http.client.open_connections")}, 500

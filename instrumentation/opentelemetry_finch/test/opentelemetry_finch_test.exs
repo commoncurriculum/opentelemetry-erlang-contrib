@@ -66,9 +66,9 @@ defmodule OpentelemetryFinchTest do
   end
 
   test "redacts query values when set up with redact_query_values", %{bypass: bypass} do
-    :telemetry.detach({OpentelemetryFinch, :request_stop})
+    :telemetry.detach({OpentelemetryFinch, :request})
     OpentelemetryFinch.setup(redact_query_values: true)
-    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request_stop}) end)
+    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request}) end)
 
     Bypass.expect(bypass, fn conn -> Plug.Conn.resp(conn, 200, "") end)
 
@@ -83,6 +83,15 @@ defmodule OpentelemetryFinchTest do
 
     assert :otel_attributes.map(attributes)[URLAttributes.url_full()] ==
              "#{endpoint_url(bypass.port)}/users/2?email=REDACTED&flag&array=REDACTED&array=REDACTED"
+  end
+
+  test "setup raises when the opentelemetry_telemetry application isn't started" do
+    :ok = Application.stop(:opentelemetry_telemetry)
+    on_exit(fn -> {:ok, _} = Application.ensure_all_started(:opentelemetry_telemetry) end)
+
+    assert_raise RuntimeError,
+                 "OpentelemetryFinch needs the opentelemetry_telemetry application started",
+                 fn -> OpentelemetryFinch.setup() end
   end
 
   test "rejects unknown setup options" do
@@ -338,6 +347,128 @@ defmodule OpentelemetryFinchTest do
            }
   end
 
+  test "parents the span on the span that was current when the request started", %{
+    bypass: bypass
+  } do
+    Bypass.expect_once(bypass, "GET", "/", fn conn -> Plug.Conn.send_resp(conn, 200, "OK") end)
+
+    caller_span = set_caller_span()
+    span_ctx(span_id: caller_span_id) = caller_span
+    later_span = OpenTelemetry.Tracer.start_span("later")
+
+    {:ok, _} =
+      Finch.build(:get, endpoint_url(bypass.port))
+      |> Finch.stream(HttpFinch, nil, fn
+        {:status, _}, acc ->
+          OpenTelemetry.Tracer.set_current_span(later_span)
+          acc
+
+        _, acc ->
+          acc
+      end)
+
+    OpenTelemetry.Tracer.set_current_span(caller_span)
+    OpenTelemetry.Span.end_span(later_span)
+
+    assert_receive {:span, span(name: "GET", parent_span_id: ^caller_span_id)}
+  end
+
+  test "keeps requests that overlap in one process apart", %{bypass: bypass} do
+    Bypass.expect_once(bypass, "GET", "/outer", fn conn -> Plug.Conn.send_resp(conn, 200, "") end)
+    Bypass.expect_once(bypass, "GET", "/inner", fn conn -> Plug.Conn.send_resp(conn, 201, "") end)
+
+    span_ctx(span_id: caller_span_id) = set_caller_span()
+
+    {:ok, _} =
+      Finch.build(:get, "http://localhost:#{bypass.port}/outer")
+      |> Finch.stream(HttpFinch, {nil, [], ""}, fn
+        {:status, status}, {_, headers, body} ->
+          {:ok, %{status: 201}} =
+            Finch.build(:get, "http://localhost:#{bypass.port}/inner")
+            |> Finch.request(HttpFinch)
+
+          {status, headers, body}
+
+        _, acc ->
+          acc
+      end)
+
+    assert_receive {:span, span(name: "GET", parent_span_id: ^caller_span_id, attributes: first)}
+    assert_receive {:span, span(name: "GET", parent_span_id: ^caller_span_id, attributes: second)}
+
+    assert [
+             {"http://localhost:#{bypass.port}/inner", 201},
+             {"http://localhost:#{bypass.port}/outer", 200}
+           ] ==
+             Enum.map([first, second], fn attributes ->
+               attrs = :otel_attributes.map(attributes)
+
+               {attrs[URLAttributes.url_full()],
+                attrs[HTTPAttributes.http_response_status_code()]}
+             end)
+  end
+
+  test "ends the span with the exception when the request raises", %{bypass: bypass} do
+    Bypass.stub(bypass, "GET", "/", fn conn -> Plug.Conn.send_resp(conn, 200, "OK") end)
+
+    assert_raise RuntimeError, "boom", fn ->
+      Finch.build(:get, endpoint_url(bypass.port))
+      |> Finch.stream(HttpFinch, nil, fn _, _ -> raise "boom" end)
+    end
+
+    assert_receive {:span,
+                    span(name: "GET", status: status, attributes: attributes, events: events)}
+
+    assert status == OpenTelemetry.status(:error, "boom")
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[ErrorAttributes.error_type()] == "boom"
+    assert attrs[URLAttributes.url_full()] == endpoint_url(bypass.port)
+    assert attrs[HTTPAttributes.http_request_method()] == "GET"
+
+    assert [event(name: :exception, attributes: event_attributes)] = :otel_events.list(events)
+    assert :otel_attributes.map(event_attributes)[:"exception.message"] == "boom"
+  end
+
+  test "ends the span when the requesting process exits before the request ends", %{
+    bypass: bypass
+  } do
+    Bypass.expect_once(bypass, "GET", "/", fn conn -> Plug.Conn.send_resp(conn, 200, "OK") end)
+
+    test_pid = self()
+    span_ctx(span_id: caller_span_id) = set_caller_span()
+    caller_ctx = OpenTelemetry.Ctx.get_current()
+
+    {:ok, requester} =
+      Task.start(fn ->
+        OpenTelemetry.Ctx.attach(caller_ctx)
+
+        Finch.build(:get, endpoint_url(bypass.port))
+        |> Finch.stream(HttpFinch, nil, fn _, _ ->
+          send(test_pid, :streaming)
+          Process.sleep(:infinity)
+        end)
+      end)
+
+    assert_receive :streaming
+    refute_received {:span, span(name: "GET")}
+    Process.exit(requester, :kill)
+
+    assert_receive {:span,
+                    span(
+                      name: "GET",
+                      parent_span_id: ^caller_span_id,
+                      status: status,
+                      attributes: attributes
+                    )}
+
+    assert status == OpenTelemetry.status(:error, "_OTHER")
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[ErrorAttributes.error_type()] == "_OTHER"
+    assert attrs[URLAttributes.url_full()] == endpoint_url(bypass.port)
+  end
+
   test "records span on requests failed", %{bypass: _} do
     {:error, _} = Finch.build(:get, endpoint_url(3333)) |> Finch.request(HttpFinch)
 
@@ -526,6 +657,13 @@ defmodule OpentelemetryFinchTest do
   end
 
   defp endpoint_url(port), do: "http://localhost:#{port}/"
+
+  defp set_caller_span do
+    span = OpenTelemetry.Tracer.start_span("caller")
+    OpenTelemetry.Tracer.set_current_span(span)
+    on_exit(fn -> OpenTelemetry.Span.end_span(span) end)
+    span
+  end
 
   defp finch_fields_to_map(fields) do
     Enum.reduce(fields, %{}, fn {name, value}, acc ->
