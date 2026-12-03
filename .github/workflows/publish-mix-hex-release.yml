@@ -13,7 +13,6 @@ on:
           - "broadway"
           - "cowboy"
           - "elli"
-          - "finch"
           - "grpc"
           - "grpcbox"
           - "http"

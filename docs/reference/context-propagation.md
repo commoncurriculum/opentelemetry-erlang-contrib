@@ -43,6 +43,37 @@ A handler that runs in a driver's process on behalf of a caller, such as a
 MongoDB command, starts its span under `get_current(Caller)`.
 `otel_db_client` in `opentelemetry_telemetry` does both.
 
+## Dependencies in a consuming app
+
+These packages require `opentelemetry_api` `== 1.5.2-cc.1` from the fork, but
+the SDK, the exporter and other Hex packages require the Hex
+`opentelemetry_api`, so the app's own `mix.exs` must override it:
+
+```elixir
+{:opentelemetry_api, "== 1.5.2-cc.1",
+ github: "commoncurriculum/opentelemetry-erlang",
+ ref: "<the ref these packages pin>",
+ sparse: "apps/opentelemetry_api",
+ override: true},
+```
+
+`otel_db_client` and the span store `otel_telemetry_spans` exist only in this
+repository's `opentelemetry_telemetry`. Postgrex, ch, MongoDB and Finch, which
+use them, take it from here; packages that need only what Hex has, such as
+Oban, Dataloader, Xandra and Phoenix, take it from Hex. An app that combines
+the two must override it with this repository's:
+
+```elixir
+{:opentelemetry_telemetry,
+ github: "commoncurriculum/opentelemetry-erlang-contrib",
+ ref: "<the ref these packages pin>",
+ sparse: "utilities/opentelemetry_telemetry",
+ override: true},
+```
+
+Use the same refs the packages' own `mix.exs` files pin; CI checks that they
+agree across this repository.
+
 ## Packages
 
 | Package | Parent of its spans |
@@ -52,5 +83,6 @@ MongoDB command, starts its span under `get_current(Caller)`.
 | `opentelemetry_dataloader` | current context |
 | `opentelemetry_oban` | `send` spans: current context, which the `insert` worker hook also writes into the job's meta |
 | `opentelemetry_xandra` | current context |
+| `opentelemetry_finch` | current context |
 | `opentelemetry_telemetry` (`otel_db_client`) | `get_current(Caller)` |
 | `opentelemetry_postgrex`, `opentelemetry_ch`, `opentelemetry_mongodb_driver` | through `otel_db_client` |

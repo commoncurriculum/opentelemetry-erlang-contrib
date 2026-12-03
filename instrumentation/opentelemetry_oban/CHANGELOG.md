@@ -8,9 +8,10 @@
   inherits by the rule in [Context propagation](../../docs/reference/context-propagation.md), and
   no longer walks `$callers` itself. Needs `opentelemetry_api` `1.5.2-cc.1` from
   commoncurriculum/opentelemetry-erlang.
-* The worker hook and the `insert/3` wrapper write the trace context the same way. Meta that
-  already holds any of the propagator's fields (`traceparent`, `tracestate`, `baggage`) is kept as
-  it is, with none of the current context's fields added. The wrapper used to overwrite it.
+* The `insert/3` wrappers replace any propagator field already in a job's meta (`traceparent`,
+  `tracestate`, `baggage`, under string or atom keys) with the current context's, so meta copied
+  from an old job does not keep the old trace. The worker hook leaves meta that holds any of those
+  fields, under either kind of key, untouched, and otherwise adds the current context's.
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and
   `send <worker>`, such as `process MyApp.Workers.SendEmail`. A queue name says nothing about the job
   when one queue runs many workers; the queue stays in `messaging.destination.name`. An `insert_all`

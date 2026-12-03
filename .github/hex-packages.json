@@ -44,15 +44,6 @@
     "language": "erlang",
     "authorizedUsers": ["bryannaegele", "GregMefford", "tsloughter"]
   },
-  "finch": {
-    "workingDirectory": "instrumentation/opentelemetry_finch",
-    "name": "Finch Instrumentation",
-    "packageName": "opentelemetry_finch",
-    "tagPrefix": "opentelemetry-finch-v",
-    "buildTool": "mix",
-    "language": "elixir",
-    "authorizedUsers": ["bryannaegele", "GregMefford", "tsloughter"]
-  },
   "grpc": {
     "workingDirectory": "instrumentation/opentelemetry_grpc",
     "name": "gRPC Instrumentation",

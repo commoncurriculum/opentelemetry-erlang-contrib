@@ -78,8 +78,9 @@ defmodule OpentelemetryOban do
       loaded, a global worker hook also writes the current trace context into the job's meta, so
       the job's `process` span links to the trace that enqueued it; in a `Task`, that is the
       context the `Task` inherits by the rule in [Context propagation](https://github.com/commoncurriculum/opentelemetry-erlang-contrib/blob/main/docs/reference/context-propagation.md).
-      Meta that already holds any trace context field is kept as it is. Set to `[]` to turn it
-      on. Needs Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
+      Meta that already holds any trace context field (`traceparent`, `tracestate`, `baggage`,
+      as a string or atom key) is left untouched by the hook; the `insert/3` wrappers instead
+      replace those fields with the current context's. Set to `[]` to turn it on. Needs Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
       """
     ],
     queue_metrics: [
@@ -254,7 +255,10 @@ defmodule OpentelemetryOban do
   defp map_changesets(empty_or_improper_tail, _fun), do: empty_or_improper_tail
 
   defp put_trace_context(%Changeset{} = changeset),
-    do: Changeset.change(changeset, meta: TraceContext.put(Changeset.get_field(changeset, :meta)))
+    do:
+      Changeset.change(changeset,
+        meta: TraceContext.replace(Changeset.get_field(changeset, :meta))
+      )
 
   defp put_trace_context(not_a_changeset), do: not_a_changeset
 

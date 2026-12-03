@@ -61,7 +61,9 @@ defmodule OpentelemetryOban.InsertHandler do
 
   def before_new(args, opts) do
     traced_opts =
-      guard(fn -> Keyword.put(opts, :meta, TraceContext.put(Keyword.get(opts, :meta))) end)
+      guard(fn ->
+        Keyword.put(opts, :meta, TraceContext.put_unless_present(Keyword.get(opts, :meta)))
+      end)
 
     {:ok, args, traced_opts || opts}
   end

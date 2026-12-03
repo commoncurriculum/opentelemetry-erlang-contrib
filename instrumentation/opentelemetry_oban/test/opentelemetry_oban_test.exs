@@ -79,15 +79,23 @@ defmodule OpentelemetryObanTest do
     assert job.meta["foo"] == "bar"
   end
 
-  test "a trace context already in meta is kept over the insert's" do
-    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+  test "meta copied from an old job takes the current trace, not the old job's" do
+    old_meta = %{
+      "foo" => "bar",
+      "traceparent" => "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      "tracestate" => "vendor=old",
+      baggage: "old=value"
+    }
 
-    OpenTelemetry.Tracer.with_span "caller" do
-      OpentelemetryOban.insert(TestJob.new(%{}, meta: %{"traceparent" => traceparent}))
-    end
+    trace_id =
+      OpenTelemetry.Tracer.with_span "caller" do
+        OpentelemetryOban.insert(TestJob.new(%{}, meta: old_meta))
+        OpenTelemetry.Span.hex_trace_id(OpenTelemetry.Tracer.current_span_ctx())
+      end
 
     assert [job] = all_enqueued()
-    assert job.meta["traceparent"] == traceparent
+    assert job.meta["traceparent"] =~ trace_id
+    assert Map.keys(job.meta) |> Enum.sort() == ["foo", "traceparent"]
   end
 
   test "tracing information is propagated between send and process" do

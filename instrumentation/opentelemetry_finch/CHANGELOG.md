@@ -23,6 +23,10 @@
   exception recorded and `error.type` set. Adds a dependency on `opentelemetry_telemetry`, whose
   application must be started before `setup/1`, and requires telemetry 1.1 or later. The
   telemetry handler id is now `{OpentelemetryFinch, :request}`.
+* Takes `opentelemetry_telemetry` (for its span store) from this repository at the same ref as the
+  database instrumentations, and needs `opentelemetry_api` `1.5.2-cc.1` from
+  commoncurriculum/opentelemetry-erlang; see
+  [Context propagation](../../docs/reference/context-propagation.md).
 * Declare finch as an optional dependency, `>= 0.15.0`
 * Require Elixir 1.12, which `opentelemetry_semantic_conventions` 1.27 already requires
 * Replace deprecated `OpenTelemetry.SemanticConventions.Trace` attributes with `opentelemetry_semantic_conventions` >= v1.27.0 modules (`HTTPAttributes`, `ServerAttributes`, `URLAttributes`)
