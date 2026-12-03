@@ -83,7 +83,9 @@
   whatever span the job's process context already holds. A context API that lets a new process
   inherit its spawner's context could hand a job the queue producer's current span, such as an
   unsampled `oban.engine.fetch_jobs`, and the job span and every span under it were then dropped
-  with it. `:child` is unchanged.
+  with it. A job run in the caller's process, such as by `Oban.Testing.perform_job/3` or
+  `Oban.drain_queue/2`, leaves the caller's current span as it was, whether the job succeeds or
+  raises. `:child` is unchanged.
 * The `insert: []` handler never raises, so `:telemetry` never detaches it: a span it can't name
   or record is logged as a warning, and the insert goes on as it would without the handler.
 * The wrappers return or raise exactly what `Oban` does, such as for a job whose `meta` is `nil`
