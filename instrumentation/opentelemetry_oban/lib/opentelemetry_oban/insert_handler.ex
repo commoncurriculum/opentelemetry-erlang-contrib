@@ -61,19 +61,9 @@ defmodule OpentelemetryOban.InsertHandler do
   def before_new(args, opts) do
     traced_opts =
       guard(fn ->
-        ctx =
-          case OpenTelemetry.Tracer.current_span_ctx() do
-            :undefined ->
-              OpentelemetryProcessPropagator.fetch_parent_ctx(
-                length(Process.get(:"$callers", [])),
-                :"$callers"
-              ) || OpenTelemetry.Ctx.get_current()
+        carrier =
+          Map.new(:otel_propagator_text_map.inject_from(OpenTelemetry.Ctx.get_current(), []))
 
-            _span_ctx ->
-              OpenTelemetry.Ctx.get_current()
-          end
-
-        carrier = Map.new(:otel_propagator_text_map.inject_from(ctx, []))
         Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1 || %{}))
       end)
 

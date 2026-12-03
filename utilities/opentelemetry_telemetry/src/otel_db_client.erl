@@ -134,21 +134,7 @@ parent_context(Caller) when Caller =/= self() ->
         Ctx -> Ctx
     end;
 parent_context(_Self) ->
-    Ctx = otel_ctx:get_current(),
-    case otel_tracer:current_span_ctx(Ctx) of
-        undefined ->
-            Callers =
-                case get('$callers') of
-                    undefined -> [];
-                    Pids -> Pids
-                end,
-            case opentelemetry_process_propagator:fetch_parent_ctx(length(Callers), '$callers') of
-                undefined -> Ctx;
-                Parent -> Parent
-            end;
-        _Span ->
-            Ctx
-    end.
+    otel_ctx:get_current().
 
 tracer(Module) ->
     opentelemetry:get_application_tracer(Module).

@@ -4,6 +4,9 @@
 
 ### Changed
 
+* The `insert: []` worker hook writes the current context into a job's meta and no longer walks
+  `$callers` itself; it needs an `opentelemetry_api` whose current context inherits a `$callers`
+  ancestor's (commoncurriculum/opentelemetry-erlang).
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and
   `send <worker>`, such as `process MyApp.Workers.SendEmail`. A queue name says nothing about the job
   when one queue runs many workers; the queue stays in `messaging.destination.name`. An `insert_all`
@@ -44,7 +47,7 @@
   `[:oban, :engine, :insert_job | :insert_all_jobs]` telemetry. With Oban Pro loaded, a global worker
   hook writes the trace context into each job's meta, so jobs link to the trace that enqueued them
   without the `OpentelemetryOban.insert` wrapper. Needs Oban 2.17 or later: on older versions
-  `setup/1` raises `ArgumentError`. Adds a dependency on `opentelemetry_process_propagator`.
+  `setup/1` raises `ArgumentError`.
 * Trace Oban's engine, notifier and peer work (`oban.engine.fetch_jobs`, `oban.engine.complete_job`,
   `oban.peer.election`, ...) as internal spans, so the queries Oban makes have a parent span instead
   of each starting its own trace. Off by default, since Oban polls every queue on every node; turn it on with `internal: []`.

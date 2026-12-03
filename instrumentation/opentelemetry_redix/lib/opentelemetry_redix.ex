@@ -159,22 +159,6 @@ defmodule OpentelemetryRedix do
       |> maybe_put_opt_in_attrs(connection, config)
       |> Map.merge(config.extra_attrs, fn _k, instrumented, _extra -> instrumented end)
 
-    parent_context =
-      case OpentelemetryProcessPropagator.fetch_ctx(self()) do
-        :undefined ->
-          OpentelemetryProcessPropagator.fetch_parent_ctx(1, :"$callers")
-
-        ctx ->
-          ctx
-      end
-
-    parent_token =
-      if parent_context != :undefined do
-        OpenTelemetry.Ctx.attach(parent_context)
-      else
-        :undefined
-      end
-
     s =
       OpenTelemetry.Tracer.start_span(span_name, %{
         start_time: start_time,
@@ -192,10 +176,6 @@ defmodule OpentelemetryRedix do
     end
 
     OpenTelemetry.Span.end_span(s)
-
-    if parent_token != :undefined do
-      OpenTelemetry.Ctx.detach(parent_token)
-    end
   end
 
   defp maybe_put_query_text(attrs, commands, %{opt_out_attrs: opt_outs}) do

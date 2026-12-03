@@ -55,7 +55,11 @@ defmodule OpentelemetryDataloader.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.0"},
-      {:opentelemetry_api, "~> 1.3"},
+      {:opentelemetry_api,
+       github: "commoncurriculum/opentelemetry-erlang",
+       ref: "4545ce730bfc068bfe8b23e54b32148948f57bf8",
+       sparse: "apps/opentelemetry_api",
+       override: true},
       {:opentelemetry_telemetry, "~> 1.1"},
       {:dataloader, "== 2.0.2", only: [:dev, :test]},
       {:opentelemetry_exporter, "== 1.11.0", only: [:dev, :test]},
@@ -63,8 +67,7 @@ defmodule OpentelemetryDataloader.MixProject do
       {:ex_doc, "== 0.40.5", only: [:dev], runtime: false},
       {:ecto_sql, "== 3.14.0", only: [:dev, :test]},
       {:postgrex, "== 0.23.0", only: [:dev, :test]},
-      {:dialyxir, "== 1.4.9", only: [:dev, :test], runtime: false},
-      {:opentelemetry_process_propagator, "~> 0.4"}
+      {:dialyxir, "== 1.4.9", only: [:dev, :test], runtime: false}
     ]
   end
 end

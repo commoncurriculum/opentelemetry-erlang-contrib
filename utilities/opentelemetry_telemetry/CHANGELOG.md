@@ -50,9 +50,11 @@
   `otel_db_lexer_ch`, and the summary is `otel_db_summary`; `otel_db_query_text:sql/3` and
   `summary/2` are gone.
 
-* `otel_db_client` parents a query on the nearest of `$callers` with a context, not only the first.
-  A process that only relays work, such as the server Cachex 4.1 runs a fetch fallback under, no
-  longer turns the query into a root span.
+* `otel_db_client` parents a query run for its own process on `otel_ctx:get_current/0` and no
+  longer walks `$callers` itself. It needs an `opentelemetry_api` whose current context inherits a
+  `$callers` ancestor's (commoncurriculum/opentelemetry-erlang); that walk passes over callers that
+  only relay work, such as the server Cachex 4.1 runs a fetch fallback under, so their queries are
+  still not root spans.
 
 * Do not attempt to end a span with if the ctx is undefined.
 

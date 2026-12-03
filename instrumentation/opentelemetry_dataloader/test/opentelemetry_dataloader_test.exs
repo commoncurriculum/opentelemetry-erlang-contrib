@@ -198,6 +198,32 @@ defmodule OpentelemetryDataloaderTest do
   defp kv_query("test_keys", ids), do: Map.new(ids, &{&1, &1})
   defp kv_query({:comments, :post}, ids), do: Map.new(ids, &{&1, &1})
 
+  test "a load in a plain Task.async is a child of the caller's span" do
+    OpentelemetryDataloader.setup()
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      Task.await(
+        Task.async(fn ->
+          Dataloader.new()
+          |> Dataloader.add_source(:kv, Dataloader.KV.new(&kv_query/2))
+          |> Dataloader.load(:kv, :test_maps, 1)
+          |> Dataloader.run()
+        end)
+      )
+    end
+
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+
+    assert_receive {:span,
+                    span(
+                      name: "dataloader.run",
+                      span_id: run_span_id,
+                      parent_span_id: ^caller_span_id
+                    )}
+
+    assert_receive {:span, span(name: "dataloader.batch", parent_span_id: ^run_span_id)}
+  end
+
   test "keeps a context already attached to self instead of a more distant $callers ancestor" do
     test_pid = self()
 
@@ -217,9 +243,9 @@ defmodule OpentelemetryDataloaderTest do
 
     assert_receive {:ancestor_trace_id, ancestor_trace_id}
 
-    Process.put(:"$callers", [ancestor_pid])
     "self" |> OpenTelemetry.Tracer.start_span() |> OpenTelemetry.Tracer.set_current_span()
     self_trace_id = OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
+    Process.put(:"$callers", [ancestor_pid])
 
     OpentelemetryDataloader.handle_event(
       [:dataloader, :source, :run, :start],
