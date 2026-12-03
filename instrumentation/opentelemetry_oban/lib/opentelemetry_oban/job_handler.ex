@@ -13,7 +13,7 @@ defmodule OpentelemetryOban.JobHandler do
   alias OpentelemetryOban.Errors
 
   @tracer_id __MODULE__
-  @caller_ctx_tokens_key {__MODULE__, :caller_ctx_tokens}
+  @jobs_key {__MODULE__, :jobs}
 
   @process_duration_boundaries [
     0.005,
@@ -125,8 +125,6 @@ defmodule OpentelemetryOban.JobHandler do
       }
     } = metadata
 
-    {links, ctx} = job_ctx(job_meta, config.span_relationship)
-
     attributes =
       %{
         :"messaging.system.name" => :oban,
@@ -151,53 +149,61 @@ defmodule OpentelemetryOban.JobHandler do
     span_name = "process #{worker}"
 
     span_opts = %{kind: :consumer, attributes: attributes}
-    span_opts = put_links(span_opts, links)
+    span_opts = put_links(span_opts, job_links(job_meta, config.span_relationship))
 
-    push_caller_ctx_token(Ctx.attach(ctx))
-    OpentelemetryTelemetry.start_telemetry_span(@tracer_id, span_name, metadata, span_opts)
+    token = Ctx.attach(job_ctx(job_meta, config.span_relationship))
+    tracer = :opentelemetry.get_application_tracer(@tracer_id)
+    span_ctx = :otel_tracer.start_span(tracer, span_name, span_opts)
+    Tracer.set_current_span(span_ctx)
+    push_job(token, span_ctx)
   end
 
-  def handle_job_stop(_event, measurements, metadata, _config) do
-    OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata)
-    set_measurements_attributes(measurements)
-    end_job_span(metadata)
+  # Oban emits `:stop` and `:exception` for a timed-out or crashed job from a fresh task that
+  # never saw `:start`, so an empty stack means the span belongs to another process.
+  def handle_job_stop(_event, measurements, _metadata, _config) do
+    case pop_job() do
+      {:ok, token, span_ctx} ->
+        set_measurements_attributes(span_ctx, measurements)
+        end_job_span(token, span_ctx)
+
+      :error ->
+        :ok
+    end
   end
 
   def handle_job_exception(
         _event,
         measurements,
-        %{stacktrace: stacktrace, reason: reason} = metadata,
+        %{stacktrace: stacktrace, reason: reason},
         _config
       ) do
-    ctx = OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata)
+    case pop_job() do
+      {:ok, token, span_ctx} ->
+        Span.record_exception(span_ctx, reason, stacktrace)
+        Span.set_status(span_ctx, OpenTelemetry.status(:error, ""))
+        Errors.set_error_type(span_ctx, reason)
+        set_measurements_attributes(span_ctx, measurements)
+        end_job_span(token, span_ctx)
 
-    Span.record_exception(ctx, reason, stacktrace)
-    Span.set_status(ctx, OpenTelemetry.status(:error, ""))
-    Errors.set_error_type(reason)
-
-    set_measurements_attributes(measurements)
-
-    end_job_span(metadata)
-  end
-
-  defp end_job_span(metadata) do
-    OpentelemetryTelemetry.end_telemetry_span(@tracer_id, metadata)
-
-    case pop_caller_ctx_token() do
-      {:ok, token} -> Ctx.detach(token)
-      :error -> :ok
+      :error ->
+        :ok
     end
   end
 
-  defp push_caller_ctx_token(token) do
-    Process.put(@caller_ctx_tokens_key, [token | Process.get(@caller_ctx_tokens_key, [])])
+  defp end_job_span(token, span_ctx) do
+    Span.end_span(span_ctx)
+    Ctx.detach(token)
   end
 
-  defp pop_caller_ctx_token do
-    case Process.get(@caller_ctx_tokens_key, []) do
-      [token | rest] ->
-        Process.put(@caller_ctx_tokens_key, rest)
-        {:ok, token}
+  defp push_job(token, span_ctx) do
+    Process.put(@jobs_key, [{token, span_ctx} | Process.get(@jobs_key, [])])
+  end
+
+  defp pop_job do
+    case Process.get(@jobs_key, []) do
+      [{token, span_ctx} | rest] ->
+        Process.put(@jobs_key, rest)
+        {:ok, token, span_ctx}
 
       _ ->
         :error
@@ -232,8 +238,9 @@ defmodule OpentelemetryOban.JobHandler do
 
   defp process_error_type(_reason), do: "_OTHER"
 
-  defp set_measurements_attributes(measurements) do
-    OpenTelemetry.Tracer.set_attributes(
+  defp set_measurements_attributes(span_ctx, measurements) do
+    Span.set_attributes(
+      span_ctx,
       %{}
       |> put_microseconds(:"oban.job.duration_us", measurements[:duration], :native)
       |> put_microseconds(:"oban.job.queue_time_us", measurements[:queue_time], :native)
@@ -261,19 +268,23 @@ defmodule OpentelemetryOban.JobHandler do
     end
   end
 
+  # With nothing propagated, `:child` starts a root rather than parenting on whatever span is
+  # current, which may be an unrelated or unsampled one (the producer's, for a queued job).
   defp job_ctx(job_meta, :child) do
     case get_propagated_ctx(job_meta) do
-      {_, :undefined} -> {[], Ctx.get_current()}
-      {_, parent_ctx} -> {[], parent_ctx}
+      {_, :undefined} -> current_ctx_without_span()
+      {_, parent_ctx} -> parent_ctx
     end
   end
 
-  defp job_ctx(job_meta, :link) do
+  defp job_ctx(_job_meta, _relationship), do: current_ctx_without_span()
+
+  defp job_links(job_meta, :link) do
     {links, _parent_ctx} = get_propagated_ctx(job_meta)
-    {links, current_ctx_without_span()}
+    links
   end
 
-  defp job_ctx(_job_meta, :none), do: {[], current_ctx_without_span()}
+  defp job_links(_job_meta, _relationship), do: []
 
   defp current_ctx_without_span,
     do: Tracer.set_current_span(Ctx.get_current(), :undefined)

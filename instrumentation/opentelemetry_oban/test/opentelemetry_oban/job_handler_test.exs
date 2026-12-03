@@ -104,6 +104,47 @@ defmodule OpentelemetryOban.JobHandlerTest do
       assert "#{OpentelemetryOban.JobHandler}.job_start" in handler_ids
     end
 
+    test "stop and exception in a process that never saw start leave its span and context alone" do
+      job = %Oban.Job{
+        id: 1,
+        queue: "events",
+        worker: "TestJob",
+        priority: 0,
+        attempt: 1,
+        max_attempts: 1,
+        meta: %{}
+      }
+
+      metadata = %{
+        job: job,
+        kind: :error,
+        reason: %Oban.TimeoutError{message: "timed out"},
+        stacktrace: []
+      }
+
+      OpenTelemetry.Tracer.with_span "producer" do
+        ctx = OpenTelemetry.Ctx.get_current()
+
+        for event <- [:exception, :stop] do
+          :telemetry.execute([:oban, :job, event], %{duration: 1_000}, metadata)
+          assert OpenTelemetry.Ctx.get_current() == ctx
+        end
+      end
+
+      assert_receive {:span,
+                      span(
+                        name: "producer",
+                        attributes: attributes,
+                        events: events,
+                        status: status
+                      )}
+
+      assert :otel_attributes.map(attributes) == %{}
+      assert :otel_events.list(events) == []
+      assert status == :undefined
+      refute_receive {:span, span(name: "process TestJob")}
+    end
+
     test "duration and queue time arrive in native units and are recorded in microseconds" do
       job = %Oban.Job{
         id: 1,
@@ -513,6 +554,26 @@ defmodule OpentelemetryOban.JobHandlerTest do
                         )}
       end
 
+      test "a job with nothing propagated, run inside an unsampled span, is an exported root" do
+        unsampled_trace_id = 0x1234
+        unsampled = :otel_tracer.non_recording_span(unsampled_trace_id, 0x5678, 0)
+        OpenTelemetry.Tracer.set_current_span(unsampled)
+        caller_ctx = OpenTelemetry.Ctx.get_current()
+
+        assert :ok = perform_job(TestJob, %{})
+
+        assert OpenTelemetry.Ctx.get_current() == caller_ctx
+
+        assert_receive {:span,
+                        span(
+                          name: "process TestJob",
+                          trace_id: trace_id,
+                          parent_span_id: :undefined
+                        )}
+
+        refute trace_id == unsampled_trace_id
+      end
+
       test "with no span current, the caller has none after the job either" do
         caller_ctx = OpenTelemetry.Ctx.get_current()
 
@@ -525,22 +586,20 @@ defmodule OpentelemetryOban.JobHandlerTest do
       test "the job sees the caller's baggage, and the caller's context is unchanged after" do
         OpenTelemetry.Baggage.set("caller", "kept")
 
-        outer_span_id =
-          OpenTelemetry.Tracer.with_span "outer" do
-            caller_ctx = OpenTelemetry.Ctx.get_current()
+        OpenTelemetry.Tracer.with_span "outer" do
+          caller_ctx = OpenTelemetry.Ctx.get_current()
 
-            assert :ok = perform_job(TestJobThatSendsBaggage, %{})
+          assert :ok = perform_job(TestJobThatSendsBaggage, %{})
 
-            assert OpenTelemetry.Ctx.get_current() == caller_ctx
-            OpenTelemetry.Span.span_id(OpenTelemetry.Tracer.current_span_ctx())
-          end
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
+        end
 
         assert_receive {:job_baggage, %{"caller" => {"kept", _}}}
 
         assert_receive {:span,
                         span(name: "process TestJobThatSendsBaggage", parent_span_id: parent)}
 
-        assert parent == expected_parent(@relationship, outer_span_id)
+        assert parent == :undefined
       end
 
       test "a job that leaves another context attached still gets its duration on its span" do
@@ -573,7 +632,7 @@ defmodule OpentelemetryOban.JobHandlerTest do
         assert_receive {:span,
                         span(name: "process TestJobWithInnerSpan", parent_span_id: inner_parent)}
 
-        assert inner_parent == expected_parent(@relationship, outer_job_span_id)
+        assert inner_parent == :undefined
 
         assert_receive {:span,
                         span(name: "span after the inner job", parent_span_id: ^outer_job_span_id)}

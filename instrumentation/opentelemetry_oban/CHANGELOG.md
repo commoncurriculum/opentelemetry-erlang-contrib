@@ -83,6 +83,13 @@
   the job's process context already holds a span, such as an unsampled `oban.engine.fetch_jobs`
   inherited from the queue producer, which used to drop the job span and everything under it.
   The rest of the context, such as baggage, stays current in the job.
+* With `span_relationship: :child`, a job with no propagated trace context starts a root `process`
+  span, as with `:none`, instead of a child of whatever span was current, which could be an
+  unsampled one that dropped the job span.
+* `:stop` and `:exception` events in a process that never saw the job's `:start` are ignored. Oban
+  emits them from a fresh task when a job times out or crashes; under a context implementation that
+  inherits from `$callers`, that task holds the queue producer's span, which got the job's
+  `error.type` and `oban.job.duration_us`.
 * A job that leaves another context attached when it returns still records
   `oban.job.duration_us` and `oban.job.queue_time_us` on its `process` span.
 * A job run in the caller's process, such as by `Oban.Testing.perform_job/3` or

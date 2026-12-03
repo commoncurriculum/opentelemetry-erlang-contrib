@@ -25,4 +25,9 @@ defmodule OpentelemetryOban.Errors do
     do: Tracer.set_attribute(ErrorAttributes.error_type(), inspect(struct_name))
 
   def set_error_type(_error), do: :ok
+
+  def set_error_type(span_ctx, %struct_name{} = error) when is_exception(error),
+    do: Span.set_attribute(span_ctx, ErrorAttributes.error_type(), inspect(struct_name))
+
+  def set_error_type(_span_ctx, _error), do: :ok
 end
