@@ -54,7 +54,9 @@
   context or, for a query a driver runs on behalf of another process, that process's, by the rule
   in [Context propagation](../../docs/reference/context-propagation.md). It no longer walks
   `$callers` itself, drops `opentelemetry_process_propagator`, and needs `opentelemetry_api`
-  `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang, which `rebar.config` names.
+  `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang, which `rebar.config` names. A
+  `Caller` that has exited or is on another node now gives a root span, where it used to fall
+  back to the context of the process running the query.
 
 * Do not attempt to end a span with if the ctx is undefined.
 

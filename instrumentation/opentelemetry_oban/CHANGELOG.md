@@ -12,7 +12,9 @@
   `tracestate`, `baggage`, in any letter case, under string or atom keys) with the current
   context's, so meta copied from an old job does not keep the old trace. The worker hook leaves
   meta that already carries a span context untouched, since Oban Pro re-inserts jobs from
-  processes with no trace context, and otherwise adds the current context's.
+  processes with no trace context; it cannot tell those from meta copied from an old job, which
+  therefore keeps the old trace through the hook. Otherwise the hook adds the current context's
+  fields, keeping meta's own value for any it already has, under one key each.
 * The job handler reads a propagated context from meta with atom keys as well as string keys.
   An atom key used to make the propagator fail, log an error and drop the context.
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and

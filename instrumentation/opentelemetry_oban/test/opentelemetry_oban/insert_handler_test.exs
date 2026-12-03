@@ -206,14 +206,19 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     assert opts[:meta] == %{"traceparent" => traceparent}
   end
 
-  test "the worker hook writes a traceparent into meta that holds only baggage" do
+  test "the worker hook keeps meta's own baggage and adds a traceparent" do
+    OpenTelemetry.Baggage.set("current", "value")
+
     OpenTelemetry.Tracer.with_span "caller" do
       span_ctx = OpenTelemetry.Tracer.current_span_ctx()
 
-      assert {:ok, %{}, opts} =
-               OpentelemetryOban.InsertHandler.before_new(%{}, meta: %{"baggage" => "key=value"})
+      for meta <- [%{"baggage" => "key=value"}, %{BAGGAGE: "key=value"}] do
+        assert {:ok, %{}, opts} = OpentelemetryOban.InsertHandler.before_new(%{}, meta: meta)
 
-      assert opts[:meta]["traceparent"] =~ OpenTelemetry.Span.hex_trace_id(span_ctx)
+        assert %{"baggage" => "key=value", "traceparent" => traceparent} = opts[:meta]
+        assert traceparent =~ OpenTelemetry.Span.hex_trace_id(span_ctx)
+        assert Map.keys(opts[:meta]) |> Enum.sort() == ["baggage", "traceparent"]
+      end
     end
   end
 
