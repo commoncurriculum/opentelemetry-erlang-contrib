@@ -99,6 +99,10 @@
   Such jobs are never persisted, so their `inserted_at`, `scheduled_at` and
   `attempted_at` timestamps are `nil`; the matching `oban.job.*_at` attributes
   are now omitted instead.
+* A job whose `meta` is `nil` no longer crashes the job start handler, which `:telemetry` then
+  detached, leaving every later job on the node without a `process` span. The `insert: []`
+  worker hook writes the trace context into such a job's `meta` too, where it used to log a
+  warning and propagate nothing.
 * Report the `oban.plugins.*_count` attributes again on Oban 2.24 and later.
   Oban 2.24 renamed `Oban.Plugins.Cron`, `Oban.Plugins.Lifeline`,
   `Oban.Plugins.Pruner` and `Oban.Plugins.Reindexer` to the top level and made

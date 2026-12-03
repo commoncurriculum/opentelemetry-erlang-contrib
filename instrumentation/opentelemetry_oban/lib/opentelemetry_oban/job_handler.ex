@@ -279,7 +279,7 @@ defmodule OpentelemetryOban.JobHandler do
     do: Tracer.set_current_span(Ctx.get_current(), :undefined)
 
   defp get_propagated_ctx(job_meta) do
-    job_meta
+    (job_meta || %{})
     |> Map.to_list()
     |> extract_to_ctx()
   end

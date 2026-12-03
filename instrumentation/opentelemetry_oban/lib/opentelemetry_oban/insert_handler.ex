@@ -74,7 +74,7 @@ defmodule OpentelemetryOban.InsertHandler do
           end
 
         carrier = Map.new(:otel_propagator_text_map.inject_from(ctx, []))
-        Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1))
+        Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1 || %{}))
       end)
 
     {:ok, args, traced_opts || opts}
