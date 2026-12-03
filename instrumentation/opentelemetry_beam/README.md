@@ -13,7 +13,7 @@ the processes that cross a threshold.
 The application can install the VM's system monitor (`erlang:system_monitor/2`), which costs
 nothing until an event fires. Each event becomes a span named `beam.process.<event>` with the
 process's `beam.process.pid`, `beam.process.registered_name`, `beam.process.initial_call`,
-`beam.process.memory`, `beam.process.binary.memory` (off-heap binaries it references),
+`beam.process.memory`, `beam.process.binary.memory` (off-heap binaries it references, each counted once however many slices of it the process holds),
 `beam.process.message_queue.length` and `code.stacktrace`, linked to the span the process was in.
 The same process and event are reported at most once a minute. Enable each event in the
 `opentelemetry_beam` application environment:

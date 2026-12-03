@@ -29,7 +29,7 @@ subject_attributes(Pid) when is_pid(Pid) ->
             {(process_attributes(Name, InitialCall, Dictionary))#{
                 'beam.process.pid' => list_to_binary(pid_to_list(Pid)),
                 'beam.process.memory' => Memory,
-                'beam.process.binary.memory' => lists:sum([Size || {_, Size, _} <- Binaries]),
+                'beam.process.binary.memory' => lists:sum([Size || {_, Size, _} <- lists:ukeysort(1, Binaries)]),
                 'beam.process.message_queue.length' => QueueLen,
                 'code.stacktrace' => format_stacktrace(Stacktrace)},
              opentelemetry:links([process_span_ctx(Dictionary)])};
