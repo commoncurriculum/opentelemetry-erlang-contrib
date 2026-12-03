@@ -146,6 +146,22 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     assert [link(trace_id: ^caller_trace_id, span_id: ^caller_span_id)] = :otel_links.list(links)
   end
 
+  test "the worker hook writes the current trace into a job whose meta is nil" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        OpenTelemetry.Tracer.with_span "caller" do
+          span_ctx = OpenTelemetry.Tracer.current_span_ctx()
+
+          {:ok, args, opts} = OpentelemetryOban.InsertHandler.before_new(%{}, meta: nil)
+          {:ok, job} = Oban.insert(TestJob.new(args, opts))
+
+          assert job.meta["traceparent"] =~ OpenTelemetry.Span.hex_trace_id(span_ctx)
+        end
+      end)
+
+    refute log =~ "OpentelemetryOban insert tracing failed"
+  end
+
   test "the worker hook in a process with no span uses its caller's trace" do
     OpenTelemetry.Tracer.with_span "caller" do
       span_ctx = OpenTelemetry.Tracer.current_span_ctx()

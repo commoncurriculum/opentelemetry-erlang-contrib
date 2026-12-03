@@ -133,6 +133,28 @@ defmodule OpentelemetryOban.JobHandlerTest do
     end
   end
 
+  for relationship <- [:link, :child, :none] do
+    @relationship relationship
+
+    describe "span_relationship: #{relationship}, a job whose meta is nil" do
+      setup do
+        setup_otel()
+        OpentelemetryOban.setup(job: [span_relationship: @relationship])
+        :ok
+      end
+
+      test "gets a process span, and later jobs still get one" do
+        {:ok, _} = Oban.insert(TestJob.new(%{}, meta: nil))
+        assert %{success: 1} = Oban.drain_queue(queue: :events)
+        assert_receive {:span, span(name: "process TestJob")}
+
+        {:ok, _} = Oban.insert(TestJob.new(%{}))
+        assert %{success: 1} = Oban.drain_queue(queue: :events)
+        assert_receive {:span, span(name: "process TestJob")}
+      end
+    end
+  end
+
   describe "span_relationship: :child" do
     setup do
       setup_otel()
