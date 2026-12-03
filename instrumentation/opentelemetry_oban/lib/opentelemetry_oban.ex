@@ -76,12 +76,10 @@ defmodule OpentelemetryOban do
       wrapper. Each insert records the producer span `insert/2` records (`send <worker>`, or `send`
       for `insert_all/2`); use this or the wrapper, not both, or an insert gets two. With Oban Pro
       loaded, a global worker hook also writes the current trace context into the job's meta, so
-      the job's `process` span links to the trace that enqueued it. The hook writes the current
-      context, so a `Task` that has not used its own context yet writes the one it inherits from
-      its `$callers` under the API's rule (commoncurriculum/opentelemetry-erlang): the first
-      caller that has used its context, at the `Task`'s first context operation, and none past a
-      caller that has exited. A trace context key already in the job's meta is kept. Set to `[]`
-      to turn it on. Needs Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
+      the job's `process` span links to the trace that enqueued it; in a `Task`, that is the
+      context the `Task` inherits by the rule in [Context propagation](https://github.com/commoncurriculum/opentelemetry-erlang-contrib/blob/main/docs/reference/context-propagation.md).
+      Meta that already holds any trace context field is kept as it is. Set to `[]` to turn it
+      on. Needs Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
       """
     ],
     queue_metrics: [

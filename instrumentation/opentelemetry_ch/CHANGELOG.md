@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-* Needs `opentelemetry_api` `1.5.1-cc.1` from commoncurriculum/opentelemetry-erlang, so a query in
-  a `Task` is a child of the span the `Task` inherits from its `$callers`. Drops the
-  `opentelemetry_process_propagator` dependency.
+* A query in a `Task` is a child of the span the `Task` inherits by the rule in
+  [Context propagation](../../docs/reference/context-propagation.md). Needs `opentelemetry_api`
+  `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang; drops `opentelemetry_process_propagator`.
 
 * Open spans are kept in `opentelemetry_telemetry`'s shared span store.
 

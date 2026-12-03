@@ -16,7 +16,7 @@
 - A failed query's status message and `exception.message` are its `error.type`, never the error's own message, which can quote row values. An exception with no database error code reports its module as `error.type` (e.g. `Exqlite.Error`), an atom reason reports itself, and any other reason reports `_OTHER`
 - Queries without a source are named `{operation} {db.namespace}` instead of ending in a blank target
 - A repo configured without `:database` (allowed by `ecto_ch`) is traced without `db.namespace` instead of crashing the handler, which detached it
-- A query span's parent is the current context. The handler no longer reads its first `$callers`' context and attaches it, and drops the `opentelemetry_process_propagator` dependency. It needs `opentelemetry_api` `1.5.1-cc.1` from commoncurriculum/opentelemetry-erlang. In that API a process inherits its context once, at its first context read or write, from the first of its `$callers` that has used its own context, which can be further up than the first caller. The walk skips callers that have never used theirs and stops at a caller that has exited or is on another node, so a fire-and-forget `Task` whose caller exited before the task's first context operation starts a new trace
+- A query span's parent is the current context, which a `Task` inherits by the rule in [Context propagation](../../docs/reference/context-propagation.md). The handler no longer attaches its first `$callers`' context, needs `opentelemetry_api` `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang, and drops `opentelemetry_process_propagator`
 
 ## 2.0.0-beta.1
 

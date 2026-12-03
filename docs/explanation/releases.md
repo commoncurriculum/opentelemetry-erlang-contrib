@@ -28,8 +28,8 @@ of `.github/workflows/publish-mix-hex-release.yml`, before it can be released.
 ## The Draft Decides the Version
 
 The next version of a package comes from its draft, not from the code. The
-draft's title shows it, such as "Opentelemetry Oban - v1.3.0", and publishing
-the draft creates its configured tag, such as `opentelemetry-oban-v1.3.0`.
+draft's title shows it, such as "Opentelemetry Phoenix - v2.1.0", and publishing
+the draft creates its configured tag, such as `opentelemetry-phoenix-v2.1.0`.
 
 Release Drafter picks the version by bumping the package's last release. It
 uses the highest `major`, `minor` or `patch` label on the pull requests merged

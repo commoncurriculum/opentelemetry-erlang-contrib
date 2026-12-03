@@ -41,11 +41,9 @@ defmodule OpentelemetryTelemetry.MixProject do
   defp deps(rebar) do
     rebar
     |> Enum.map(fn
-      {dep, {:git, url, {:ref, ref}}} ->
-        {dep, git: to_string(url), ref: to_string(ref), override: true}
-
-      {dep, {:git_subdir, url, {:ref, ref}, dir}} ->
-        {dep, git: to_string(url), ref: to_string(ref), sparse: to_string(dir), override: true}
+      {:opentelemetry_api, {:git_subdir, url, {:ref, ref}, dir}} ->
+        {:opentelemetry_api,
+         git: to_string(url), ref: to_string(ref), sparse: to_string(dir), override: true}
 
       {dep, version} ->
         {dep, to_string(version)}

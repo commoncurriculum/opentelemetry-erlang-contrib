@@ -12,8 +12,6 @@ on:
           - "bandit"
           - "broadway"
           - "cowboy"
-          - "dataloader"
-          - "ecto"
           - "elli"
           - "finch"
           - "grpc"
@@ -21,14 +19,10 @@ on:
           - "http"
           - "httpoison"
           - "nebulex"
-          - "oban"
-          - "opentelemetry_telemetry"
           - "phoenix"
           - "process_propagator"
-          - "redix"
           - "req"
           - "tesla"
-          - "xandra"
           - "commanded"
         required: true
       otp-version:

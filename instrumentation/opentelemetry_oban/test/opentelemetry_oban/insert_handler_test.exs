@@ -186,6 +186,26 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     end
   end
 
+  test "the worker hook adds none of the current context's fields to meta holding a traceparent" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    :otel_propagator_text_map.extract([
+      {"traceparent", "00-1af7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01"},
+      {"tracestate", "vendor=value"},
+      {"baggage", "key=value"}
+    ])
+
+    assert %{"tracestate" => "vendor=value", "baggage" => "key=value"} =
+             Map.new(:otel_propagator_text_map.inject([]))
+
+    assert {:ok, %{}, opts} =
+             OpentelemetryOban.InsertHandler.before_new(%{},
+               meta: %{"traceparent" => traceparent}
+             )
+
+    assert opts[:meta] == %{"traceparent" => traceparent}
+  end
+
   test "the worker hook with no trace anywhere leaves the job without trace context" do
     assert {:ok, %{}, [meta: %{}]} = OpentelemetryOban.InsertHandler.before_new(%{}, [])
   end

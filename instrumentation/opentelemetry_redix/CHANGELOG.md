@@ -4,13 +4,10 @@
 
 ### Changed
 
-* A command span's parent is the current context. The handler no longer reads its first
-  `$callers`' context and attaches it, and drops the `opentelemetry_process_propagator`
-  dependency. It needs `opentelemetry_api` `1.5.1-cc.1` from commoncurriculum/opentelemetry-erlang.
-  In that API a process inherits its context once, at its first context read or write, from the
-  first of its `$callers` that has used its own context. The walk skips callers that have never
-  used theirs and stops at a caller that has exited or is on another node, so a fire-and-forget
-  `Task` whose caller exited before the task's first context operation starts a new trace.
+* A command span's parent is the current context, which a `Task` inherits by the rule in
+  [Context propagation](../../docs/reference/context-propagation.md). The handler no longer
+  attaches its first `$callers`' context, needs `opentelemetry_api` `1.5.2-cc.1` from
+  commoncurriculum/opentelemetry-erlang, and drops `opentelemetry_process_propagator`.
 
 ## 0.2.0
 
