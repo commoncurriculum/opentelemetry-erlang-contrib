@@ -36,12 +36,20 @@ defmodule OpentelemetryDBConnection do
   over the pools that share a name:
 
     * `db.client.connection.count` - connections ready in the pool (`db.client.connection.state`
-      `idle`) and the rest of the pool's size (`used`)
+      `idle`) and connections checked out of it (`used`); a connection that is not connected is
+      neither
     * `db.client.connection.max` - the pool's size
     * `db.client.connection.pending_requests` - callers queued for a connection
 
-  A pool is found by the `[:db_connection, :pool, :init]` event it emits when it starts, so
-  only pools started after `setup/0` are reported.
+  Under `pool: DBConnection.Ownership` (Ecto's SQL sandbox) they are read through the ownership
+  manager, so they count the connections the ownership proxies hold and the callers queued on
+  them.
+
+  A pool is found by the `[:db_connection, :pool, :init]` event it emits when it starts, and
+  read with the `:pool` and `:pool_module` the event gives, so only pools started after
+  `setup/0` are reported. The counts need a DBConnection whose event gives `:pool_module`, and
+  whose `DBConnection.get_connection_metrics/2` returns `:checked_out_conn_count`; with an
+  older one, each pool logs one warning when it starts and its counts are not reported.
 
   ## Attributes
 
@@ -158,8 +166,20 @@ defmodule OpentelemetryDBConnection do
   defp handle([:db_connection, :checkin], %{use_time: use_time}, metadata),
     do: record(DBMetrics.db_client_connection_use_time(), use_time, attributes(metadata))
 
-  defp handle([:db_connection, :pool, :init], %{pool_size: pool_size}, %{pool: pool} = metadata),
-    do: Pools.track(pool, attributes(metadata), pool_size)
+  defp handle(
+         [:db_connection, :pool, :init],
+         %{pool_size: pool_size},
+         %{pool: pool, pool_module: pool_module} = metadata
+       ),
+       do: Pools.track(pool, pool_module, attributes(metadata), pool_size)
+
+  defp handle([:db_connection, :pool, :init], _measurements, metadata) do
+    Logger.warning(
+      "#{inspect(__MODULE__)} does not report db.client.connection.count, .max or " <>
+        ".pending_requests for the pool #{inspect(metadata[:label] || metadata[:connection_module])}: " <>
+        "its DBConnection's [:db_connection, :pool, :init] event has no :pool_module"
+    )
+  end
 
   defp record(metric, native_time, attributes) do
     seconds = System.convert_time_unit(native_time, :native, :nanosecond) / 1_000_000_000
