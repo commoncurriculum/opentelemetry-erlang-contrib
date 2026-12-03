@@ -177,37 +177,52 @@ defmodule OpentelemetryFinch do
   def setup(opts \\ []) do
     config = opts |> NimbleOptions.validate!(@setup_schema) |> Map.new()
 
+    :otel_telemetry_spans.started() or
+      raise "OpentelemetryFinch needs the opentelemetry_telemetry application started"
+
     if config.pool_metrics != :disabled do
       OpentelemetryFinch.PoolMetrics.setup(config.pool_metrics)
     end
 
-    :telemetry.attach(
-      {__MODULE__, :request_stop},
-      [:finch, :request, :stop],
-      &__MODULE__.handle_request_stop/4,
+    :telemetry.attach_many(
+      {__MODULE__, :request},
+      [[:finch, :request, :start], [:finch, :request, :stop], [:finch, :request, :exception]],
+      &__MODULE__.handle_request_event/4,
       config
     )
   end
 
   @doc false
-  def handle_request_stop(_event, measurements, meta, config) do
-    duration = measurements.duration
-    end_time = :opentelemetry.timestamp()
-    start_time = end_time - duration
+  def handle_request_event([:finch, :request, :start], _measurements, meta, config) do
     otel_config = get_otel_config(meta.request.private)
-    span_name = span_name(meta.request, otel_config)
-    status = extract_status(meta.result)
 
-    s =
-      Tracer.start_span(span_name, %{
-        start_time: start_time,
-        attributes: build_attrs(meta.request, meta.result, status, otel_config, config),
+    span =
+      Tracer.start_span(span_name(meta.request, otel_config), %{
+        attributes: build_req_attrs(meta.request, otel_config, config),
         kind: :client
       })
 
-    set_span_status(s, meta.result, status)
+    :otel_telemetry_spans.put(meta.telemetry_span_context, span, otel_config) or
+      OpenTelemetry.Span.end_span(span)
+  end
 
-    OpenTelemetry.Span.end_span(s)
+  def handle_request_event([:finch, :request, :stop], _measurements, meta, _config) do
+    with {span, otel_config} <- :otel_telemetry_spans.take(meta.telemetry_span_context) do
+      status = extract_status(meta.result)
+      OpenTelemetry.Span.set_attributes(span, build_resp_attrs(meta.result, status, otel_config))
+      set_span_status(span, meta.result, status)
+      OpenTelemetry.Span.end_span(span)
+    end
+  end
+
+  def handle_request_event([:finch, :request, :exception], _measurements, meta, _config) do
+    with {span, _otel_config} <- :otel_telemetry_spans.take(meta.telemetry_span_context) do
+      message = format_error(Exception.normalize(meta.kind, meta.reason, meta.stacktrace))
+      :otel_span.record_exception(span, meta.kind, meta.reason, message, meta.stacktrace, [])
+      OpenTelemetry.Span.set_attribute(span, ErrorAttributes.error_type(), message)
+      OpenTelemetry.Span.set_status(span, OpenTelemetry.status(:error, message))
+      OpenTelemetry.Span.end_span(span)
+    end
   end
 
   defp get_otel_config(request_private) do
@@ -240,13 +255,6 @@ defmodule OpentelemetryFinch do
   defp extract_status({:ok, {_, %{status: status}}}) when is_integer(status), do: status
   defp extract_status({:ok, {_, {status, _, _, _}}}) when is_integer(status), do: status
   defp extract_status(_), do: nil
-
-  defp build_attrs(request, result, status, otel_config, config) do
-    Map.merge(
-      build_req_attrs(request, otel_config, config),
-      build_resp_attrs(result, status, otel_config)
-    )
-  end
 
   defp build_req_attrs(request, otel_config, config) do
     url =

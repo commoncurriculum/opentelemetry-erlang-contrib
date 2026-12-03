@@ -11,7 +11,7 @@ defmodule OpentelemetryFinch.PoolMetricsUnsupportedFinchTest do
   @moduletag :finch_without_pool_metrics
 
   test "setup with pool_metrics raises, and registers nothing" do
-    :telemetry.detach({OpentelemetryFinch, :request_stop})
+    :telemetry.detach({OpentelemetryFinch, :request})
     Process.register(self(), :opentelemetry_finch_metrics)
 
     assert_raise ArgumentError,
@@ -21,7 +21,7 @@ defmodule OpentelemetryFinch.PoolMetricsUnsupportedFinchTest do
                    OpentelemetryFinch.setup(pool_metrics: [name: MetricsFinch, pools: [:default]])
                  end
 
-    assert :telemetry.list_handlers([:finch, :request, :stop]) == []
+    assert :telemetry.list_handlers([:finch, :request]) == []
 
     :otel_meter_server.force_flush()
     refute_receive {:otel_metric, metric(name: :"http.client.open_connections")}, 500
