@@ -69,6 +69,17 @@ defmodule OpentelemetryMongodbDriverTest do
            }
   end
 
+  test "a command sent from a plain Task.async is a child of the caller's span", %{conn: conn} do
+    OpentelemetryMongodbDriver.setup()
+
+    Tracer.with_span "parent" do
+      Task.await(Task.async(fn -> conn |> Mongo.find("users", %{}) |> Enum.to_list() end))
+    end
+
+    assert_receive {:span, span(name: "parent", span_id: parent_span_id)}
+    assert_receive {:span, span(name: "FIND users", parent_span_id: ^parent_span_id)}
+  end
+
   test "a retried write is one span", %{conn: conn} do
     OpentelemetryMongodbDriver.setup()
 

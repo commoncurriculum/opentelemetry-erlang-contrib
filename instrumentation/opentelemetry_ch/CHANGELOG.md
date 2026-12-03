@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* Needs `opentelemetry_api` `1.5.1-cc.1` from commoncurriculum/opentelemetry-erlang, so a query in
+  a `Task` is a child of the span the `Task` inherits from its `$callers`. Drops the
+  `opentelemetry_process_propagator` dependency.
+
 * Open spans are kept in `opentelemetry_telemetry`'s shared span store.
 
 * Spans and `db.client.operation.duration` for every query ch reports on its
