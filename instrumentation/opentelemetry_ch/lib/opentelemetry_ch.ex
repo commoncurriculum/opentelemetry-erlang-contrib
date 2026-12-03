@@ -25,8 +25,7 @@ defmodule OpentelemetryCh do
     * `db.system.name` - `clickhouse`
     * `db.namespace` - the database the connection uses
     * `db.collection.name` - the one table the statement names, as written there with any database
-      prefix, else the query's `:source` option, which Ecto sets; left out when the statement names
-      more than one table
+      prefix, else the query's `:source` option, which Ecto sets
     * `db.operation.name` - the command `Ch` runs the query as, such as `SELECT` or `INSERT`
     * `db.query.summary` - each operation of the statement followed by the tables it names, such
       as `SELECT events` or `INSERT events SELECT staging`
@@ -96,7 +95,7 @@ defmodule OpentelemetryCh do
     {statement_attributes, span_attributes} =
       case statement_text(metadata.query) do
         nil -> {%{}, %{}}
-        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode)
+        statement -> :otel_db_query_text.attributes(statement, metadata.source, mode, :clickhouse)
       end
 
     :otel_db_client.start(

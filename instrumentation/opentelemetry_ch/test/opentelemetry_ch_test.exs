@@ -13,15 +13,20 @@ defmodule OpentelemetryChTest do
     Record.defrecord(name, spec)
   end
 
-  @database "opentelemetry_ch_test"
+  @database "opentelemetry_ch_test_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
 
   setup_all do
     hostname = Application.fetch_env!(:opentelemetry_ch, :hostname)
     port = Application.fetch_env!(:opentelemetry_ch, :port)
 
     {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
-    Ch.query!(admin, "CREATE DATABASE IF NOT EXISTS #{@database}")
-    Ch.query!(admin, "CREATE OR REPLACE TABLE #{@database}.events (name String) ENGINE Memory")
+    Ch.query!(admin, "CREATE DATABASE #{@database}")
+    Ch.query!(admin, "CREATE TABLE #{@database}.events (name String) ENGINE Memory")
+
+    on_exit(fn ->
+      {:ok, admin} = Ch.start_link(hostname: hostname, port: port)
+      Ch.query!(admin, "DROP DATABASE #{@database}")
+    end)
 
     {:ok, conn} = Ch.start_link(hostname: hostname, port: port, database: @database)
     {:ok, conn: conn, hostname: hostname}
@@ -82,6 +87,37 @@ defmodule OpentelemetryChTest do
     Ch.query!(conn, "SELECT name FROM events", [], source: "events")
 
     assert_receive {:span, span(name: "SELECT events", attributes: attributes)}
+    assert %{"db.collection.name": "events"} = :otel_attributes.map(attributes)
+  end
+
+  test "a raw query without a source names its one table, unquoted", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    Ch.query!(conn, "SELECT dummy FROM system.one")
+    assert_receive {:span, span(name: "SELECT system.one", attributes: attributes)}
+    assert %{"db.collection.name": "system.one"} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT e.name FROM `#{@database}`.`events` AS e")
+    collection = "#{@database}.events"
+    assert_receive {:span, span(name: "SELECT " <> ^collection, attributes: attributes)}
+    assert %{"db.collection.name": ^collection} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT name FROM events JOIN system.one ON 1 = 1")
+    assert_receive {:span, span(name: "SELECT events system.one", attributes: attributes)}
+    refute Map.has_key?(:otel_attributes.map(attributes), :"db.collection.name")
+  end
+
+  test "a statement's one prefixed table wins over the source, which names several", %{
+    conn: conn
+  } do
+    OpentelemetryCh.setup()
+
+    Ch.query!(conn, ~s|SELECT s0."dummy" FROM "system"."one" AS s0|, [], source: "one")
+    assert_receive {:span, span(name: "SELECT system.one", attributes: attributes)}
+    assert %{"db.collection.name": "system.one"} = :otel_attributes.map(attributes)
+
+    Ch.query!(conn, "SELECT name FROM events JOIN system.one ON 1 = 1", [], source: "events")
+    assert_receive {:span, span(name: "SELECT events system.one", attributes: attributes)}
     assert %{"db.collection.name": "events"} = :otel_attributes.map(attributes)
   end
 
@@ -253,6 +289,47 @@ defmodule OpentelemetryChTest do
 
     assert_receive {:span, span(attributes: attributes)}
     assert %{"db.query.text": "SELECT ?, ?, {a:UInt8}"} = :otel_attributes.map(attributes)
+  end
+
+  test "a query parameter keeps its type's arguments in db.query.text", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    statement =
+      "select {d:Decimal(18, 4)}, {t:DateTime64(6)}, {f:FixedString(3)}, " <>
+        "{a:Array(Nullable(String))}, {m:Map(String, UInt64)}, 7"
+
+    params = %{
+      "d" => "1.5",
+      "t" => "2026-01-01 00:00:00.000001",
+      "f" => "abc",
+      "a" => ["x", nil],
+      "m" => %{"k" => 1}
+    }
+
+    Ch.query!(conn, statement, params)
+
+    assert_receive {:span, span(name: "SELECT", attributes: attributes)}
+
+    assert %{"db.query.text": text, "db.query.summary": "SELECT"} =
+             :otel_attributes.map(attributes)
+
+    assert text == String.replace_suffix(statement, "7", "?")
+  end
+
+  test "an insert's inline rows are left out of db.query.text and db.query.summary", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    for {statement, text} <- [
+          {"INSERT INTO events FORMAT TSV\nfrom\nhunter2\n", "INSERT INTO events FORMAT TSV\n?"},
+          {"INSERT INTO events VALUES ('Ada'); hunter2 is here", "INSERT INTO events VALUES ?"}
+        ] do
+      Ch.query!(conn, statement)
+
+      assert_receive {:span, span(name: "INSERT events", attributes: attributes)}
+
+      assert :otel_attributes.map(attributes)[:"db.query.text"] == text
+      assert :otel_attributes.map(attributes)[:"db.query.summary"] == "INSERT events"
+    end
   end
 
   test "db.query.text keeps every literal when plain", %{conn: conn} do

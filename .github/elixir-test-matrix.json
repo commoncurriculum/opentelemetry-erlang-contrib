@@ -2,7 +2,6 @@
   "otp_version": ["29.1", "28.5.0.6", "27.3.4.17"],
   "elixir_version": ["1.20.4", "1.19.6", "1.18.5"],
   "rebar3_version": ["3.27.0"],
-  "os": ["ubuntu-24.04"],
   "include": [
     {
       "elixir_version": "1.18.5",
@@ -23,5 +22,45 @@
       "elixir_version": "1.19.6",
       "otp_version": "29.1"
     }
-  ]
+  ],
+  "package_defaults": {
+    "variant": "",
+    "env": {},
+    "services": [],
+    "mongodb": false,
+    "compile_flags": "--warnings-as-errors",
+    "dialyzer": false
+  },
+  "packages": {
+    "opentelemetry_bandit": { "dialyzer": true },
+    "opentelemetry_broadway": { "compile_flags": "" },
+    "opentelemetry_finch": {
+      "compile_flags": "",
+      "variants": [
+        { "variant": "Finch locked", "env": { "MIX_ENV": "test" } },
+        { "variant": "Finch 0.21.0", "env": { "FINCH_VERSION": "0.21.0", "MIX_ENV": "test" } }
+      ]
+    },
+    "opentelemetry_grpc": {
+      "variants": [
+        { "variant": "gRPC 0", "env": { "GRPC_VERSION": "0" } },
+        { "variant": "gRPC 1", "env": { "GRPC_VERSION": "1" } }
+      ]
+    },
+    "opentelemetry_nebulex": {
+      "variants": [
+        { "variant": "Nebulex 2", "env": { "NEBULEX_VERSION": "2" } },
+        { "variant": "Nebulex 3", "env": { "NEBULEX_VERSION": "3" } }
+      ]
+    },
+    "opentelemetry_mongodb_driver": { "mongodb": true },
+    "opentelemetry_redix": { "compile_flags": "", "services": ["redis"] },
+    "opentelemetry_xandra": { "services": ["cassandra"] },
+    "opentelemetry_ch": { "services": ["clickhouse"] },
+    "opentelemetry_dataloader": { "services": ["postgres-13"] },
+    "opentelemetry_oban": { "services": ["postgres-13"] },
+    "opentelemetry_postgrex": { "services": ["postgres-18"] },
+    "opentelemetry_db_connection": { "services": ["postgres-18", "clickhouse"] },
+    "opentelemetry_ecto": { "services": ["postgres-19", "postgres-replica", "mysql", "mssql", "clickhouse"] }
+  }
 }

@@ -119,7 +119,7 @@ setup(Meter, Opts) ->
 
     otel_meter:create_observable_gauge(
       Meter, 'beam.dets.count',
-      fun(_) -> [{length(dets:all()), #{}}] end, [],
+      fun(_) -> [{dets_count(), #{}}] end, [],
       #{description => <<"Erlang VM DETS Tables count.">>,
         unit => '{table}'}),
 
@@ -221,8 +221,12 @@ setup(Meter, Opts) ->
                          "at the local node.">>,
         unit => '{port}'}),
 
-    system_info_counter(
-      context_switches, Meter, 'beam.process.context_switches',
+    otel_meter:create_observable_counter(
+      Meter, 'beam.process.context_switches',
+      fun(_) ->
+              {ContextSwitches, 0} = erlang:statistics(context_switches),
+              [{ContextSwitches, #{}}]
+      end, [],
       #{description => <<"Total number of context switches "
                          "since the system started.">>,
         unit => '{count}'}),
@@ -276,7 +280,12 @@ setup(Meter, Opts) ->
 
     otel_meter:create_observable_gauge(
       Meter, 'beam.cpu.scheduler.utilization',
-      fun(_) -> [{opentelemetry_beam_scheduler:utilization(), #{}}] end, [],
+      fun(_) ->
+              case opentelemetry_beam_scheduler:utilization() of
+                  undefined -> [];
+                  Utilization -> [{Utilization, #{}}]
+              end
+      end, [],
       #{description => <<"Share of time the normal and dirty CPU schedulers spent "
                          "working since the previous observation.">>,
         unit => '1'}),
@@ -284,48 +293,7 @@ setup(Meter, Opts) ->
     ok.
 
 setup_microstate_metrics(Meter, #{opt_in := #{msacc := true}}) ->
-    %% this will fail if not all erts_alloc(3) allocators are enabled
-    case msacc:available() of
-        true ->
-            Instruments =
-                [otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.async.time',
-                   #{description => <<"Async threads are used by various linked-in drivers "
-                                      "(mainly the file drivers) do offload non-CPU intensive "
-                                      "work. See erl +A for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.aux.time',
-                   #{description => <<"Takes care of any work that is not specifically "
-                                      "assigned to a scheduler.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.dirty_cpu_scheduler.time',
-                   #{description => <<"The threads for long running cpu intensive work. "
-                                      "See erl +SDcpu for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.dirty_io_scheduler.time',
-                   #{description => <<"The threads for long running I/O work. "
-                                      "See erl +SDio for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.poll.time',
-                   #{description => <<"Does the IO polling for the emulator. "
-                                      "See erl +IOt for more details.">>,
-                     unit => 's'}),
-                 otel_meter:create_observable_counter(
-                   Meter, 'beam.cpu.scheduler.time',
-                   #{description => <<"The main execution threads that do most of the work. "
-                                      "See erl +S for more details.">>,
-                     unit => 's'})
-                ],
-
-            otel_meter:register_callback(Meter, Instruments, fun vm_msacc_counters/1, []),
-            ok;
-        _ ->
-            ok
-    end;
+    opentelemetry_beam_msacc:setup(Meter);
 setup_microstate_metrics(_, _) ->
     ok.
 
@@ -335,16 +303,6 @@ setup_microstate_metrics(_, _) ->
 
 system_info_metric(Item) ->
     [{erlang:system_info(Item), #{}}].
-
-system_info_counter(Item, Meter, Name, Opts) ->
-    try erlang:system_info(Item) of
-        Value when is_integer(Value) ->
-            otel_meter:create_observable_updowncounter(
-              Meter, Name, fun system_info_metric/1, Item, Opts);
-        _ -> ok
-    catch error:badarg ->
-            ok
-    end.
 
 system_info_gauge(Item, Meter, Name, Opts) ->
     try erlang:system_info(Item) of
@@ -370,6 +328,13 @@ dirty_run_queue_metrics(_) ->
                 []
         end
     catch _:_ -> []
+    end.
+
+%% dets:all/0 starts the dets server under kernel_safe_sup when it is not running.
+dets_count() ->
+    case whereis(dets) of
+        undefined -> 0;
+        _ -> length(dets:all())
     end.
 
 persistent_term_metrics(_) ->
@@ -475,21 +440,3 @@ vm_memory_gauges(_) ->
        {?gv(code, Data), #{'beam.memory.type' => code}},
        {?gv(ets, Data), #{'beam.memory.type' => ets}},
        {memory_other(Data), #{'beam.memory.type' => other}}]}].
-
-vm_msacc_counters(_) ->
-    SecondAsPerfCounter = erlang:convert_time_unit(1, second, perf_counter),
-    Data = erlang:statistics(microstate_accounting),
-
-    lists:foldl(
-      fun (#{type := Type, id := Id, counters := Counters}, M0) ->
-              MetricName = binary_to_existing_atom(
-                             <<"beam.cpu.", (atom_to_binary(Type))/binary, ".time">>),
-              Values =
-                  maps:fold(
-                    fun(Counter, Value, M1) ->
-                            Attrs = #{'beam.cpu.logical_number' => Id,
-                                      'beam.cpu.work' => Counter},
-                            [{Value / SecondAsPerfCounter, Attrs} | M1]
-                    end, [], Counters),
-              [{MetricName, Values} | M0]
-      end, [], Data).

@@ -5,6 +5,9 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
 
   require Record
 
+  alias OpentelemetryPhoenix.ChannelMetrics
+  alias OpentelemetryPhoenix.JoinedChannels
+
   for name <- [:metric, :sum, :datapoint, :histogram, :histogram_datapoint] do
     Record.defrecord(
       name,
@@ -18,7 +21,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     def join("room:" <> _id, _params, socket), do: {:ok, socket}
     def join(_topic, _params, _socket), do: {:error, %{reason: "unauthorized"}}
 
-    def handle_in("ping", _params, socket), do: {:reply, :ok, socket}
+    def handle_in(_event, _params, socket), do: {:reply, :ok, socket}
   end
 
   defmodule UserSocket do
@@ -56,6 +59,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     ])
 
     {:ok, _} = Application.ensure_all_started(:opentelemetry_experimental)
+    await_reader()
 
     on_exit(fn ->
       :ok = Application.stop(:opentelemetry_experimental)
@@ -91,31 +95,201 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     assert await_counts(expected_counts(1)) == expected_counts(1)
   end
 
-  test "records phoenix.channel.handle_in.duration by event" do
+  test "records phoenix.channel.handle_in.duration by socket, channel and the event's own name" do
     {:ok, _reply, socket} =
       UserSocket
       |> socket(nil, %{})
       |> subscribe_and_join(RoomChannel, "room:1")
 
-    for _ <- 1..2 do
-      ref = push(socket, "ping", %{})
+    for event <- ["heartbeat", "heartbeat", "event:42"] do
+      ref = push(socket, event, %{})
       assert_reply(ref, :ok)
     end
 
-    :otel_meter_server.force_flush()
+    assert handle_in_counts() == %{"heartbeat" => 2, "event:42" => 1}
+  end
 
-    assert_receive {:otel_metric,
-                    metric(
-                      name: :"phoenix.channel.handle_in.duration",
-                      unit: :s,
-                      data: histogram(datapoints: [histogram_datapoint(attributes: attributes, count: 2)])
-                    )}
+  test "a restart of the JoinedChannels server keeps counting the channels still joined" do
+    {:ok, _reply, socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
 
-    assert attributes == %{
-             "phoenix.socket": inspect(UserSocket),
-             "phoenix.channel": inspect(RoomChannel),
-             "phoenix.channel.event": "ping"
-           }
+    Process.unlink(socket.channel_pid)
+    monitor = Process.monitor(socket.channel_pid)
+
+    restart_server(fn -> :ok end)
+
+    refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 200
+    assert counts() == expected_counts(1)
+
+    ref = leave(socket)
+    assert_reply(ref, :ok)
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+    assert await_counts(%{}) == %{}
+  end
+
+  test "a channel that joins while the JoinedChannels server restarts is counted" do
+    socket =
+      restart_server(fn ->
+        {:ok, _reply, socket} =
+          UserSocket
+          |> socket(nil, %{})
+          |> subscribe_and_join(RoomChannel, "room:1")
+
+        socket
+      end)
+
+    assert counts() == expected_counts(1)
+
+    Process.unlink(socket.channel_pid)
+    monitor = Process.monitor(socket.channel_pid)
+    ref = leave(socket)
+    assert_reply(ref, :ok)
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+    assert await_counts(%{}) == %{}
+  end
+
+  test "stray calls, casts and messages in quick succession leave the JoinedChannels server running and counting" do
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    server = Process.whereis(JoinedChannels)
+
+    for _ <- 1..20 do
+      catch_exit(GenServer.call(JoinedChannels, :stray, 0))
+      GenServer.cast(JoinedChannels, :stray)
+      GenServer.cast(JoinedChannels, {:joined, :not_a_pid})
+      send(server, :stray)
+    end
+
+    :sys.get_state(JoinedChannels)
+
+    assert Process.whereis(JoinedChannels) == server
+    assert counts() == expected_counts(1)
+  end
+
+  test "a code change of the application's supervisor, as a relup runs it, keeps the table and keeps counting" do
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    supervisor = Process.whereis(OpentelemetryPhoenix.Application)
+
+    for _ <- 1..2 do
+      :ok = :sys.suspend(supervisor)
+      assert :sys.change_code(supervisor, OpentelemetryPhoenix.Application, nil, nil) == :ok
+      :ok = :sys.resume(supervisor)
+    end
+
+    assert Process.whereis(OpentelemetryPhoenix.Application) == supervisor
+    assert counts() == expected_counts(1)
+  end
+
+  test "a channel_joined event without the socket fields it needs is ignored and the handler stays attached" do
+    :telemetry.execute([:phoenix, :channel_joined], %{}, %{result: :ok, socket: %{}})
+    :telemetry.execute([:phoenix, :channel_joined], %{}, %{result: :ok})
+    :telemetry.execute([:phoenix, :channel_handled_in], %{duration: 1}, %{event: "ping", socket: %{}})
+    :telemetry.execute([:phoenix, :channel_handled_in], %{}, %{})
+
+    assert {ChannelMetrics, :channel_joined} in handler_ids([:phoenix, :channel_joined])
+    assert {ChannelMetrics, :channel_handled_in} in handler_ids([:phoenix, :channel_handled_in])
+
+    {:ok, _reply, _socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    assert counts() == expected_counts(1)
+  end
+
+  test "a channel that joins and leaves while the JoinedChannels server is down leaves no row once it restarts" do
+    channel_pid =
+      restart_server(fn ->
+        {:ok, _reply, socket} =
+          UserSocket
+          |> socket(nil, %{})
+          |> subscribe_and_join(RoomChannel, "room:1")
+
+        Process.unlink(socket.channel_pid)
+        monitor = Process.monitor(socket.channel_pid)
+        ref = leave(socket)
+        assert_reply(ref, :ok)
+        assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+        assert :ets.member(JoinedChannels, socket.channel_pid)
+        socket.channel_pid
+      end)
+
+    :sys.get_state(JoinedChannels)
+
+    refute :ets.member(JoinedChannels, channel_pid)
+    assert JoinedChannels.list() == []
+  end
+
+  test "once the table is gone, joins are ignored, the handler stays attached and observe reports nothing" do
+    restart_application_on_exit()
+    :ok = Application.stop(:opentelemetry_phoenix)
+    assert :ets.info(JoinedChannels) == :undefined
+
+    {:ok, _reply, socket} =
+      UserSocket
+      |> socket(nil, %{})
+      |> subscribe_and_join(RoomChannel, "room:1")
+
+    assert Process.alive?(socket.channel_pid)
+    assert {ChannelMetrics, :channel_joined} in handler_ids([:phoenix, :channel_joined])
+
+    assert ChannelMetrics.observe([]) == [
+             {:"phoenix.channel.count", []},
+             {:"phoenix.socket.connection.count", []}
+           ]
+  end
+
+  # otel_metric_reader registers with the meter server in handle_continue, and callbacks registered
+  # before it does are never attached to it.
+  defp await_reader(attempts \\ 500) do
+    cond do
+      :otel_meter_server.get_readers() != [] ->
+        :ok
+
+      attempts == 0 ->
+        flunk("the metric reader never registered with the meter server")
+
+      true ->
+        Process.sleep(10)
+        await_reader(attempts - 1)
+    end
+  end
+
+  defp handler_ids(event), do: event |> :telemetry.list_handlers() |> Enum.map(& &1.id)
+
+  defp restart_application_on_exit do
+    on_exit({__MODULE__, :restart_application}, fn ->
+      Application.stop(:opentelemetry_phoenix)
+      {:ok, _} = Application.ensure_all_started(:opentelemetry_phoenix)
+    end)
+  end
+
+  defp restart_server(while_down) do
+    restart_application_on_exit()
+    supervisor = Process.whereis(OpentelemetryPhoenix.Application)
+    server = Process.whereis(JoinedChannels)
+    server_monitor = Process.monitor(server)
+
+    :sys.suspend(supervisor)
+    Process.exit(server, :kill)
+    assert_receive {:DOWN, ^server_monitor, :process, _pid, :killed}
+    result = while_down.()
+    :sys.resume(supervisor)
+
+    assert %{active: 1} = Supervisor.count_children(supervisor)
+    refute Process.whereis(JoinedChannels) in [nil, server]
+    result
   end
 
   defp expected_counts(channels) do
@@ -126,13 +300,32 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
     }
   end
 
+  defp handle_in_counts do
+    :otel_meter_server.force_flush()
+
+    assert_receive {:otel_metric,
+                    metric(
+                      name: :"phoenix.channel.handle_in.duration",
+                      unit: :s,
+                      data: histogram(datapoints: datapoints)
+                    )}
+
+    Map.new(datapoints, fn point ->
+      assert %{"phoenix.socket": socket, "phoenix.channel": channel, "phoenix.channel.event": event} =
+               attributes = histogram_datapoint(point, :attributes)
+
+      assert {map_size(attributes), socket, channel} == {3, inspect(UserSocket), inspect(RoomChannel)}
+      {event, histogram_datapoint(point, :count)}
+    end)
+  end
+
   defp counts do
     :otel_meter_server.force_flush()
     Map.merge(receive_counts(:"phoenix.channel.count"), receive_counts(:"phoenix.socket.connection.count"))
   end
 
-  # Registry drops a process's entries after it handles the process's exit signal.
-  defp await_counts(expected, attempts \\ 50) do
+  # A channel leaves the count once the JoinedChannels server handles its DOWN.
+  defp await_counts(expected, attempts \\ 250) do
     counts = counts()
 
     if counts == expected or attempts == 0 do
@@ -150,7 +343,7 @@ defmodule OpentelemetryPhoenix.ChannelMetricsTest do
         |> Enum.reject(&(datapoint(&1, :value) == 0))
         |> Map.new(&{{name, datapoint(&1, :attributes)}, datapoint(&1, :value)})
     after
-      1_000 -> flunk("no #{name}")
+      5_000 -> flunk("no #{name}")
     end
   end
 end

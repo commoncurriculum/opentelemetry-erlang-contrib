@@ -1,10 +1,12 @@
 defmodule OpentelemetryPhoenix.ChannelMetrics do
   @moduledoc false
+
   require OpenTelemetryAPIExperimental.Histogram
   require OpenTelemetryAPIExperimental.ObservableUpDownCounter
 
   alias OpenTelemetryAPIExperimental.Histogram
   alias OpenTelemetryAPIExperimental.ObservableUpDownCounter
+  alias OpentelemetryPhoenix.JoinedChannels
 
   @channel_count :"phoenix.channel.count"
   @socket_count :"phoenix.socket.connection.count"
@@ -28,8 +30,6 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     7.5,
     10
   ]
-
-  def child_spec(_opts), do: Registry.child_spec(keys: :duplicate, name: __MODULE__)
 
   def setup do
     channel_count =
@@ -72,11 +72,13 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
     )
   end
 
-  def handle_channel_joined(_event, _measurements, %{result: :ok, socket: socket}, _config) do
-    {:ok, _owner} =
-      Registry.register(__MODULE__, socket.handler, {socket.channel, socket.transport_pid})
-
-    :ok
+  def handle_channel_joined(
+        _event,
+        _measurements,
+        %{result: :ok, socket: %{handler: handler, channel: channel, transport_pid: transport_pid}},
+        _config
+      ) do
+    JoinedChannels.track(handler, channel, transport_pid)
   end
 
   def handle_channel_joined(_event, _measurements, _meta, _config), do: :ok
@@ -84,23 +86,25 @@ defmodule OpentelemetryPhoenix.ChannelMetrics do
   def handle_channel_handled_in(
         _event,
         %{duration: duration},
-        %{event: event, socket: socket},
+        %{event: event, socket: %{handler: handler, channel: channel}},
         _config
-      ) do
+      )
+      when is_integer(duration) do
     Histogram.record(
       @handle_in_duration,
       System.convert_time_unit(duration, :native, :nanosecond) / 1_000_000_000,
       %{
-        "phoenix.socket": inspect(socket.handler),
-        "phoenix.channel": inspect(socket.channel),
+        "phoenix.socket": inspect(handler),
+        "phoenix.channel": inspect(channel),
         "phoenix.channel.event": event
       }
     )
   end
 
+  def handle_channel_handled_in(_event, _measurements, _meta, _config), do: :ok
+
   def observe(_args) do
-    channels =
-      Registry.select(__MODULE__, [{{:"$1", :_, {:"$2", :"$3"}}, [], [{{:"$1", :"$2", :"$3"}}]}])
+    channels = JoinedChannels.list()
 
     channel_counts =
       channels

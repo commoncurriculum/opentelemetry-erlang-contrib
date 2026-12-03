@@ -12,18 +12,21 @@ make that happen.
 
 ### CI
 
-Given the number of projects in this repo and the wide matrix of OTP/Elixir versions we must
-test against, it is important to scope test jobs to the smallest subset of test possible. Project test jobs should utilize the test matrix strategy outputted by the `test-matrix` job.
+Every package directory under `instrumentation/`, `utilities/` and `propagators/` is tested by the `test` job
+in `.github/workflows/elixir.yml` (if it has a `mix.exs`) and `.github/workflows/erlang.yml` (if it has a
+`src/*.app.src`), on every OTP/Elixir version in `.github/elixir-test-matrix.json` or
+`.github/erlang-test-matrix.json`. A pull request or push to `main` runs only the packages it changes; the weekly
+schedule and manual runs test every package. A job fails if its tests report no test run.
+
+A new package needs no CI change unless it needs something other than `package_defaults`: service containers
+(`services`, as in a workflow's `services:`), an environment (`env`), variants (`variants`, each with a
+`variant` name and its own `env`), other compile flags, or no tests (`tests: false`). Add those under `packages`
+in the matrix JSON.
 
 ### Test Matrix Updates
 
-As new OTP and Elixir versions are released, the test matrix must be updated. A beautified version of the [test matrix](https://github.com/open-telemetry/opentelemetry-erlang-contrib/blob/main/.github/test-matrix.json) is kept for easy editing.
-
-Updating the file:
-
-1. Update the beautified json file (this is the form you'll commit)
-2. Uglify and escape the json object
-3. Copy this final value to the `test-matrix` job output
+As new OTP and Elixir versions are released, update `otp_version`, `elixir_version`, `include` and `exclude` in
+`.github/elixir-test-matrix.json` and `.github/erlang-test-matrix.json`.
 
 ## Checklist
 

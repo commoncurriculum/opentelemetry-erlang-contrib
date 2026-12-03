@@ -13,14 +13,7 @@ defmodule OpentelemetryOban.InsertHandlerTest do
   end
 
   setup do
-    :application.stop(:opentelemetry)
-    :application.set_env(:opentelemetry, :tracer, :otel_tracer_default)
-
-    :application.set_env(:opentelemetry, :processors, [
-      {:otel_batch_processor, %{scheduled_delay_ms: 1, exporter: {:otel_exporter_pid, self()}}}
-    ])
-
-    :application.start(:opentelemetry)
+    TestHelpers.export_spans_to_self()
 
     TestHelpers.remove_oban_handlers()
     OpentelemetryOban.setup(insert: [])
@@ -166,5 +159,16 @@ defmodule OpentelemetryOban.InsertHandlerTest do
 
   test "the worker hook with no trace anywhere leaves the job without trace context" do
     assert {:ok, %{}, [meta: %{}]} = OpentelemetryOban.InsertHandler.before_new(%{}, [])
+  end
+
+  test "a rejected insert ends its send span and gives the caller its span back" do
+    OpenTelemetry.Tracer.with_span "caller" do
+      caller = OpenTelemetry.Tracer.current_span_ctx()
+      assert {:error, _changeset} = Oban.insert(TestJob.new(%{}, max_attempts: -1))
+      assert OpenTelemetry.Tracer.current_span_ctx() == caller
+    end
+
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+    assert_receive {:span, span(name: "send TestJob", parent_span_id: ^caller_span_id)}
   end
 end

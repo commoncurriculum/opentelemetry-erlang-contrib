@@ -14,22 +14,30 @@ defmodule OpentelemetryPostgrexTest do
   end
 
   @database "postgres"
+  @schema "otel_test_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
 
   setup_all do
     hostname = Application.fetch_env!(:opentelemetry_postgrex, :hostname)
     port = Application.fetch_env!(:opentelemetry_postgrex, :port)
 
-    {:ok, conn} =
-      Postgrex.start_link(
-        hostname: hostname,
-        port: port,
-        username: "postgres",
-        password: "postgres",
-        database: @database
-      )
+    options = [
+      hostname: hostname,
+      port: port,
+      username: "postgres",
+      password: "postgres",
+      database: @database,
+      parameters: [search_path: @schema]
+    ]
 
-    Postgrex.query!(conn, "DROP TABLE IF EXISTS otel_events", [])
+    {:ok, conn} = Postgrex.start_link(options)
+    Postgrex.query!(conn, "CREATE SCHEMA #{@schema}", [])
     Postgrex.query!(conn, "CREATE TABLE otel_events (name text)", [])
+
+    on_exit(fn ->
+      {:ok, conn} = Postgrex.start_link(options)
+      Postgrex.query!(conn, "DROP SCHEMA #{@schema} CASCADE", [])
+    end)
+
     {:ok, conn: conn, hostname: hostname}
   end
 
@@ -82,6 +90,31 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
   end
 
+  test "a raw query without a source names its one table, unquoted", %{conn: conn} do
+    OpentelemetryPostgrex.setup()
+
+    Postgrex.query!(conn, ~s|SELECT o0."name" FROM "otel_events" AS o0|, [])
+    assert_receive {:span, span(name: "SELECT otel_events", attributes: attributes)}
+    assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
+
+    Postgrex.query!(conn, ~s|SELECT name FROM "#{@schema}"."otel_events"|, [])
+    collection = "#{@schema}.otel_events"
+    assert_receive {:span, span(name: "SELECT " <> ^collection, attributes: attributes)}
+    assert %{"db.collection.name": ^collection} = :otel_attributes.map(attributes)
+  end
+
+  test "a statement's one prefixed table wins over the source", %{conn: conn} do
+    OpentelemetryPostgrex.setup()
+
+    Postgrex.query!(conn, ~s|SELECT o0."name" FROM "#{@schema}"."otel_events" AS o0|, [],
+      source: "otel_events"
+    )
+
+    collection = "#{@schema}.otel_events"
+    assert_receive {:span, span(name: "SELECT " <> ^collection, attributes: attributes)}
+    assert %{"db.collection.name": ^collection} = :otel_attributes.map(attributes)
+  end
+
   test "the operation is the command the server reported, not the first word of the text",
        %{conn: conn} do
     OpentelemetryPostgrex.setup()
@@ -108,7 +141,7 @@ defmodule OpentelemetryPostgrexTest do
     assert %{"db.response.returned_rows": 1} = :otel_attributes.map(attributes)
   end
 
-  test "the summary names every operation and table, and the source is the collection only when the statement names one table",
+  test "the summary names every operation and table, and the collection is the source",
        %{conn: conn} do
     OpentelemetryPostgrex.setup()
 
@@ -126,7 +159,7 @@ defmodule OpentelemetryPostgrexTest do
     )
 
     assert_receive {:span, span(name: "SELECT otel_events pg_tables", attributes: attributes)}
-    refute Map.has_key?(:otel_attributes.map(attributes), :"db.collection.name")
+    assert %{"db.collection.name": "otel_events"} = :otel_attributes.map(attributes)
   end
 
   test "a transaction's BEGIN and COMMIT are spans", %{conn: conn} do
@@ -249,6 +282,27 @@ defmodule OpentelemetryPostgrexTest do
 
     assert_receive {:span, span(attributes: attributes)}
     assert %{"db.query.text": "SELECT ?, ?, $1::int"} = :otel_attributes.map(attributes)
+  end
+
+  test "db.query.text hides the rest after an escape string whose end the client encoding decides",
+       %{hostname: hostname} do
+    OpentelemetryPostgrex.setup()
+
+    {:ok, sjis} =
+      Postgrex.start_link(
+        hostname: hostname,
+        port: Application.fetch_env!(:opentelemetry_postgrex, :port),
+        username: "postgres",
+        password: "postgres",
+        database: @database,
+        parameters: [client_encoding: "SJIS"]
+      )
+
+    statement = <<"SELECT length(E'", 0x83, 0x5C, "') AS a, 'hunter2' AS b, 'x' AS c">>
+    assert %{rows: [[1, "hunter2", "x"]]} = Postgrex.query!(sjis, statement, [])
+
+    assert_receive {:span, span(attributes: attributes)}
+    assert %{"db.query.text": "SELECT length(?"} = :otel_attributes.map(attributes)
   end
 
   test "db.query.text keeps every literal when plain", %{conn: conn} do
