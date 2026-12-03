@@ -27,6 +27,7 @@ all() ->
         long_message_queue,
         max_heap_size,
         max_heap_size_on_named_node,
+        max_heap_size_counts_each_binary_once,
         context_switches,
         msacc_opt_in_reports_cpu_time,
         msacc_setup_turns_accounting_on_and_stopping_the_app_leaves_it_on,
@@ -342,6 +343,20 @@ assert_max_heap_size_span() ->
     after
         _ = logger:remove_handler(max_heap_size_test)
     end.
+
+max_heap_size_counts_each_binary_once(_Config) ->
+    start_system_monitor(max_heap_size_bytes, 10000000),
+    Pid = spawn_link(fun() ->
+                             receive {slices, Slices} -> ok end,
+                             erlang:garbage_collect(),
+                             receive stop -> length(Slices) end
+                     end),
+    Shared = binary:copy(<<1>>, 1000000),
+    Pid ! {slices, [binary:part(Shared, Offset, 200) || Offset <- lists:seq(0, 999999, 10000)]},
+    {Attributes, _} = receive_span(<<"beam.process.max_heap_size">>, Pid),
+    Pid ! stop,
+    stop_system_monitor(max_heap_size_bytes),
+    ?assertEqual(byte_size(Shared), maps:get('beam.process.binary.memory', Attributes)).
 
 log(#{msg := Msg}, #{config := #{pid := Pid}}) ->
     Pid ! {logged, Msg}.
