@@ -281,11 +281,24 @@ max_heap_size(_Config) ->
 
 max_heap_size_on_named_node(_Config) ->
     _ = os:cmd(os:find_executable("epmd") ++ " -daemon"),
+    wait_for_epmd(erlang:monotonic_time(millisecond) + 10000),
     {ok, _} = net_kernel:start([opentelemetry_beam_max_heap_size, shortnames]),
     try
         assert_max_heap_size_span()
     after
         net_kernel:stop()
+    end.
+
+%% epmd -daemon returns before the new daemon listens.
+wait_for_epmd(Deadline) ->
+    case erl_epmd:names() of
+        {ok, _} ->
+            ok;
+        {error, Reason} ->
+            case erlang:monotonic_time(millisecond) < Deadline of
+                true -> receive after 10 -> wait_for_epmd(Deadline) end;
+                false -> ct:fail({epmd_not_listening, Reason})
+            end
     end.
 
 assert_max_heap_size_span() ->
