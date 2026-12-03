@@ -55,7 +55,7 @@ defmodule OpentelemetryCh.MixProject do
       {:opentelemetry_process_propagator, "~> 0.3"},
       {:opentelemetry_telemetry,
        github: "commoncurriculum/opentelemetry-erlang-contrib",
-       ref: "bf340f349a4a60ddfd8d3603dcd3adb7bcbb32fa",
+       ref: "fa6a00be0ef7a56754094f7580b1ff1ee5c3e478",
        sparse: "utilities/opentelemetry_telemetry"},
       {:opentelemetry_semantic_conventions, "~> 1.27"},
       {:telemetry, "~> 0.4 or ~> 1.0"}
