@@ -255,7 +255,7 @@ defmodule OpentelemetryOban.JobHandler do
   end
 
   defp get_propagated_ctx(job_meta) do
-    job_meta
+    (job_meta || %{})
     |> Map.to_list()
     |> extract_to_ctx()
   end
