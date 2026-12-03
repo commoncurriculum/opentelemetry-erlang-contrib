@@ -82,6 +82,9 @@
 * With `span_relationship: :link` (the default) or `:none`, the `process` span is a root even when
   the job's process context already holds a span, such as an unsampled `oban.engine.fetch_jobs`
   inherited from the queue producer, which used to drop the job span and everything under it.
+  The rest of the context, such as baggage, stays current in the job.
+* A job that leaves another context attached when it returns still records
+  `oban.job.duration_us` and `oban.job.queue_time_us` on its `process` span.
 * A job run in the caller's process, such as by `Oban.Testing.perform_job/3` or
   `Oban.drain_queue/2`, leaves the caller's context, current span and baggage included, as it was,
   whether the job succeeds or raises, in every `span_relationship`. With `:child`, the job's

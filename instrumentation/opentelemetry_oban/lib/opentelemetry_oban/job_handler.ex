@@ -158,6 +158,7 @@ defmodule OpentelemetryOban.JobHandler do
   end
 
   def handle_job_stop(_event, measurements, metadata, _config) do
+    OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, metadata)
     set_measurements_attributes(measurements)
     end_job_span(metadata)
   end
@@ -262,17 +263,20 @@ defmodule OpentelemetryOban.JobHandler do
 
   defp job_ctx(job_meta, :child) do
     case get_propagated_ctx(job_meta) do
-      {_links, :undefined} -> {[], Ctx.get_current()}
-      {_links, parent_ctx} -> {[], parent_ctx}
+      {_, :undefined} -> {[], Ctx.get_current()}
+      {_, parent_ctx} -> {[], parent_ctx}
     end
   end
 
   defp job_ctx(job_meta, :link) do
     {links, _parent_ctx} = get_propagated_ctx(job_meta)
-    {links, Ctx.new()}
+    {links, current_ctx_without_span()}
   end
 
-  defp job_ctx(_job_meta, :none), do: {[], Ctx.new()}
+  defp job_ctx(_job_meta, :none), do: {[], current_ctx_without_span()}
+
+  defp current_ctx_without_span,
+    do: Tracer.set_current_span(Ctx.get_current(), :undefined)
 
   defp get_propagated_ctx(job_meta) do
     job_meta

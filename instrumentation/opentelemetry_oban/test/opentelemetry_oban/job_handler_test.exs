@@ -492,8 +492,48 @@ defmodule OpentelemetryOban.JobHandlerTest do
       end
 
       test "with no span current, the caller has none after the job either" do
+        caller_ctx = OpenTelemetry.Ctx.get_current()
+
         assert :ok = perform_job(TestJob, %{})
+
+        assert OpenTelemetry.Ctx.get_current() == caller_ctx
         assert OpenTelemetry.Tracer.current_span_ctx() == :undefined
+      end
+
+      test "the job sees the caller's baggage, and the caller's context is unchanged after" do
+        OpenTelemetry.Baggage.set("caller", "kept")
+
+        outer_span_id =
+          OpenTelemetry.Tracer.with_span "outer" do
+            caller_ctx = OpenTelemetry.Ctx.get_current()
+
+            assert :ok = perform_job(TestJobThatSendsBaggage, %{})
+
+            assert OpenTelemetry.Ctx.get_current() == caller_ctx
+            OpenTelemetry.Span.span_id(OpenTelemetry.Tracer.current_span_ctx())
+          end
+
+        assert_receive {:job_baggage, %{"caller" => {"kept", _}}}
+
+        assert_receive {:span,
+                        span(name: "process TestJobThatSendsBaggage", parent_span_id: parent)}
+
+        assert parent == expected_parent(@relationship, outer_span_id)
+      end
+
+      test "a job that leaves another context attached still gets its duration on its span" do
+        OpenTelemetry.Tracer.with_span "outer" do
+          caller_ctx = OpenTelemetry.Ctx.get_current()
+
+          assert :ok = perform_job(TestJobThatLeavesCtxAttached, %{})
+
+          assert OpenTelemetry.Ctx.get_current() == caller_ctx
+        end
+
+        assert_receive {:span,
+                        span(name: "process TestJobThatLeavesCtxAttached", attributes: attributes)}
+
+        assert Map.has_key?(:otel_attributes.map(attributes), :"oban.job.duration_us")
       end
 
       test "a job that performs a job puts back each job's context in turn" do
