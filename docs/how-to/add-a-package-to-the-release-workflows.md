@@ -34,7 +34,7 @@ The package's first draft is `0.1.0`, regardless of its version on Hex. To make
 the drafts continue from the Hex version, create a GitHub release manually for
 the latest version on Hex, tagged on the commit it was built from. Use the tag
 format from the package's Release Drafter template, such as
-`opentelemetry-oban-v1.2.0`.
+`opentelemetry-phoenix-v2.0.0`.
 
 ## Next steps
 

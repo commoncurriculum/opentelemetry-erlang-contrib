@@ -506,6 +506,16 @@ defmodule OpentelemetryOban.JobHandlerTest do
         assert parent_span_id == expected_parent(@relationship, sender_span_id)
       end
 
+      test "perform_job with atom-keyed trace context meta relates the job to that trace" do
+        {meta, sender_span_id} = propagated_meta()
+        atom_meta = Map.new(meta, fn {key, value} -> {String.to_atom(key), value} end)
+
+        assert :ok = perform_job(TestJob, %{}, meta: atom_meta)
+
+        assert_receive {:span, span(name: "process TestJob", parent_span_id: parent_span_id)}
+        assert parent_span_id == expected_parent(@relationship, sender_span_id)
+      end
+
       test "perform_job of a job that raises leaves the caller's context as it was" do
         {meta, sender_span_id} = propagated_meta()
         OpenTelemetry.Baggage.set("caller", "kept")

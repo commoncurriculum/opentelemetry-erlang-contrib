@@ -5,8 +5,12 @@
 ### Breaking Changes
 
 * Spans come from the driver's `[:mongodb_driver, :execution]` event, in the process that ran
-  the command, so they are children of that process's span (or, in a task, of its caller's
-  span). The `EventMonitor` process and the application module are gone.
+  the command, so they are children of that process's current context. The `EventMonitor`
+  process and the application module are gone.
+* A command run for a fresh `Task` is a child of the span the `Task` inherits by the rule in
+  [Context propagation](../../docs/reference/context-propagation.md), not a root span. Needs
+  `opentelemetry_api` `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang and this
+  repository's `opentelemetry_telemetry`; drops `opentelemetry_process_propagator`.
 * Attributes follow the stable database semantic conventions: `db.system.name`,
   `db.namespace`, `db.collection.name`, `db.operation.name`, `db.response.status_code` and
   `error.type`. Spans are named `{db.operation.name} {db.collection.name}`.

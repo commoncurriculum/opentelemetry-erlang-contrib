@@ -334,22 +334,6 @@ defmodule OpentelemetryEcto do
 
     span_name = span_name(attributes, per_query_opts)
 
-    parent_context =
-      case OpentelemetryProcessPropagator.fetch_ctx(self()) do
-        :undefined ->
-          OpentelemetryProcessPropagator.fetch_parent_ctx(1, :"$callers")
-
-        ctx ->
-          ctx
-      end
-
-    parent_token =
-      if parent_context != :undefined do
-        OpenTelemetry.Ctx.attach(parent_context)
-      else
-        :undefined
-      end
-
     s =
       OpenTelemetry.Tracer.start_span(span_name, %{
         start_time: start_time,
@@ -377,10 +361,6 @@ defmodule OpentelemetryEcto do
     end
 
     OpenTelemetry.Span.end_span(s)
-
-    if parent_token != :undefined do
-      OpenTelemetry.Ctx.detach(parent_token)
-    end
   end
 
   @doc false

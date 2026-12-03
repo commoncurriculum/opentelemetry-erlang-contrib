@@ -4,6 +4,19 @@
 
 ### Changed
 
+* The `insert: []` worker hook writes the current context into a job's meta, which a `Task`
+  inherits by the rule in [Context propagation](../../docs/reference/context-propagation.md), and
+  no longer walks `$callers` itself. Needs `opentelemetry_api` `1.5.2-cc.1` from
+  commoncurriculum/opentelemetry-erlang.
+* The `insert/3` wrappers replace any propagator field already in a job's meta (`traceparent`,
+  `tracestate`, `baggage`, in any letter case, under string or atom keys) with the current
+  context's, so meta copied from an old job does not keep the old trace. The worker hook leaves
+  meta that already carries a span context untouched, since Oban Pro re-inserts jobs from
+  processes with no trace context; it cannot tell those from meta copied from an old job, which
+  therefore keeps the old trace through the hook. Otherwise the hook adds the current context's
+  fields, keeping meta's own value for any it already has, under one key each.
+* The job handler reads a propagated context from meta with atom keys as well as string keys.
+  An atom key used to make the propagator fail, log an error and drop the context.
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and
   `send <worker>`, such as `process MyApp.Workers.SendEmail`. A queue name says nothing about the job
   when one queue runs many workers; the queue stays in `messaging.destination.name`. An `insert_all`
@@ -44,7 +57,7 @@
   `[:oban, :engine, :insert_job | :insert_all_jobs]` telemetry. With Oban Pro loaded, a global worker
   hook writes the trace context into each job's meta, so jobs link to the trace that enqueued them
   without the `OpentelemetryOban.insert` wrapper. Needs Oban 2.17 or later: on older versions
-  `setup/1` raises `ArgumentError`. Adds a dependency on `opentelemetry_process_propagator`.
+  `setup/1` raises `ArgumentError`.
 * Trace Oban's engine, notifier and peer work (`oban.engine.fetch_jobs`, `oban.engine.complete_job`,
   `oban.peer.election`, ...) as internal spans, so the queries Oban makes have a parent span instead
   of each starting its own trace. Off by default, since Oban polls every queue on every node; turn it on with `internal: []`.

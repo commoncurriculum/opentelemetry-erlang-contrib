@@ -45,16 +45,6 @@ defmodule OpentelemetryDataloader do
   def handle_event(event, measurements, metadata, config)
 
   def handle_event(@run_start, _measurements, metadata, config) do
-    parent_ctx =
-      case OpentelemetryProcessPropagator.fetch_ctx(self()) do
-        :undefined -> OpentelemetryProcessPropagator.fetch_parent_ctx(4, :"$callers")
-        ctx -> ctx
-      end
-
-    if parent_ctx != :undefined do
-      OpenTelemetry.Ctx.attach(parent_ctx)
-    end
-
     OpentelemetryTelemetry.start_telemetry_span(
       config.tracer_id,
       "dataloader.run",
@@ -72,16 +62,6 @@ defmodule OpentelemetryDataloader do
   end
 
   def handle_event(@batch_start, _measurements, metadata, config) do
-    parent_ctx =
-      case OpentelemetryProcessPropagator.fetch_ctx(self()) do
-        :undefined -> OpentelemetryProcessPropagator.fetch_parent_ctx(4, :"$callers")
-        ctx -> ctx
-      end
-
-    if parent_ctx != :undefined do
-      OpenTelemetry.Ctx.attach(parent_ctx)
-    end
-
     attributes =
       case metadata.batch do
         # Ecto source: batch key paired with the MapSet of pending entries

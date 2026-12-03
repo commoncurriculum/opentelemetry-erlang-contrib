@@ -41,8 +41,15 @@ defmodule OpentelemetryTelemetry.MixProject do
   defp deps(rebar) do
     rebar
     |> Enum.map(fn
-      {dep, version} -> {dep, to_string(version)}
-      dep when is_atom(dep) -> {dep, ">= 0.0.0"}
+      {:opentelemetry_api, {:git_subdir, url, {:ref, ref}, dir}} ->
+        {:opentelemetry_api,
+         git: to_string(url), ref: to_string(ref), sparse: to_string(dir), override: true}
+
+      {dep, version} ->
+        {dep, to_string(version)}
+
+      dep when is_atom(dep) ->
+        {dep, ">= 0.0.0"}
     end)
     |> Enum.concat([
       {:dialyxir, "== 1.4.9", only: [:dev, :test], runtime: false},

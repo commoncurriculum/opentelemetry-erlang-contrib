@@ -11,6 +11,7 @@ defmodule OpentelemetryOban.JobHandler do
   alias OpenTelemetry.SemConv.Incubating.Metrics.MessagingMetrics
   alias OpenTelemetryAPIExperimental.Histogram
   alias OpentelemetryOban.Errors
+  alias OpentelemetryOban.TraceContext
 
   @tracer_id __MODULE__
   @jobs_key {__MODULE__, :jobs}
@@ -290,23 +291,9 @@ defmodule OpentelemetryOban.JobHandler do
     do: Tracer.set_current_span(Ctx.get_current(), :undefined)
 
   defp get_propagated_ctx(job_meta) do
-    (job_meta || %{})
-    |> Map.to_list()
-    |> extract_to_ctx()
-  end
+    ctx = TraceContext.extract(job_meta)
 
-  defp extract_to_ctx([]) do
-    {[], :undefined}
-  end
-
-  defp extract_to_ctx(headers) do
-    ctx =
-      Ctx.new()
-      |> :otel_propagator_text_map.extract_to(headers)
-
-    span_ctx = Tracer.current_span_ctx(ctx)
-
-    case span_ctx do
+    case Tracer.current_span_ctx(ctx) do
       :undefined ->
         {[], :undefined}
 

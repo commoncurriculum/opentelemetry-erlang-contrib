@@ -79,6 +79,44 @@ defmodule OpentelemetryObanTest do
     assert job.meta["foo"] == "bar"
   end
 
+  test "with b3multi, meta copied from an old job takes the current trace in any key case" do
+    injector = :opentelemetry.get_text_map_injector()
+    on_exit(fn -> :opentelemetry.set_text_map_injector(injector) end)
+    :opentelemetry.set_text_map_injector(:otel_propagator_b3multi)
+
+    trace_id =
+      OpenTelemetry.Tracer.with_span "caller" do
+        OpentelemetryOban.insert(
+          TestJob.new(%{}, meta: %{"x-b3-traceid" => "0af7651916cd43dd8448eb211c80319c"})
+        )
+
+        OpenTelemetry.Span.hex_trace_id(OpenTelemetry.Tracer.current_span_ctx())
+      end
+
+    assert [job] = all_enqueued()
+    assert job.meta["X-B3-TraceId"] == trace_id
+    refute Map.has_key?(job.meta, "x-b3-traceid")
+  end
+
+  test "meta copied from an old job takes the current trace, not the old job's" do
+    old_meta = %{
+      "foo" => "bar",
+      "Traceparent" => "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      tracestate: "vendor=old",
+      BAGGAGE: "old=value"
+    }
+
+    trace_id =
+      OpenTelemetry.Tracer.with_span "caller" do
+        OpentelemetryOban.insert(TestJob.new(%{}, meta: old_meta))
+        OpenTelemetry.Span.hex_trace_id(OpenTelemetry.Tracer.current_span_ctx())
+      end
+
+    assert [job] = all_enqueued()
+    assert job.meta["traceparent"] =~ trace_id
+    assert Map.keys(job.meta) |> Enum.sort() == ["foo", "traceparent"]
+  end
+
   test "tracing information is propagated between send and process" do
     OpentelemetryOban.insert(TestJob.new(%{}))
     assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)

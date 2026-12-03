@@ -6,7 +6,8 @@ defmodule OpentelemetryPostgrex do
   telemetry events becomes a `CLIENT` span and a `db.client.operation.duration` measurement.
   That covers `Postgrex.query/4`, streams (a span for each round trip), `COPY`, transactions and
   every query Ecto makes. The events fire in the process that runs the query, so the span is a
-  child of that process's current span, or, in a task with no span of its own, of its caller's.
+  child of that process's current context, which a `Task` inherits by the rule in
+  [Context propagation](https://github.com/commoncurriculum/opentelemetry-erlang-contrib/blob/main/docs/reference/context-propagation.md).
 
   ## Usage
 

@@ -173,6 +173,70 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     end
   end
 
+  test "the worker hook keeps a trace context already in meta" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      assert {:ok, %{}, opts} =
+               OpentelemetryOban.InsertHandler.before_new(%{},
+                 meta: %{"traceparent" => traceparent}
+               )
+
+      assert opts[:meta]["traceparent"] == traceparent
+    end
+  end
+
+  test "the worker hook adds none of the current context's fields to meta holding a traceparent" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    :otel_propagator_text_map.extract([
+      {"traceparent", "00-1af7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01"},
+      {"tracestate", "vendor=value"},
+      {"baggage", "key=value"}
+    ])
+
+    assert %{"tracestate" => "vendor=value", "baggage" => "key=value"} =
+             Map.new(:otel_propagator_text_map.inject([]))
+
+    assert {:ok, %{}, opts} =
+             OpentelemetryOban.InsertHandler.before_new(%{},
+               meta: %{"traceparent" => traceparent}
+             )
+
+    assert opts[:meta] == %{"traceparent" => traceparent}
+  end
+
+  test "the worker hook keeps meta's own baggage and adds a traceparent" do
+    OpenTelemetry.Baggage.set("current", "value")
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      span_ctx = OpenTelemetry.Tracer.current_span_ctx()
+
+      for meta <- [%{"baggage" => "key=value"}, %{BAGGAGE: "key=value"}] do
+        assert {:ok, %{}, opts} = OpentelemetryOban.InsertHandler.before_new(%{}, meta: meta)
+
+        assert %{"baggage" => "key=value", "traceparent" => traceparent} = opts[:meta]
+        assert traceparent =~ OpenTelemetry.Span.hex_trace_id(span_ctx)
+        assert Map.keys(opts[:meta]) |> Enum.sort() == ["baggage", "traceparent"]
+      end
+    end
+  end
+
+  test "the worker hook keeps an atom-keyed traceparent and adds no field to it" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    :otel_propagator_text_map.extract([
+      {"traceparent", "00-1af7651916cd43dd8448eb211c80319c-c7ad6b7169203331-01"},
+      {"tracestate", "vendor=value"},
+      {"baggage", "key=value"}
+    ])
+
+    assert {:ok, %{}, opts} =
+             OpentelemetryOban.InsertHandler.before_new(%{}, meta: %{traceparent: traceparent})
+
+    assert opts[:meta] == %{traceparent: traceparent}
+  end
+
   test "the worker hook with no trace anywhere leaves the job without trace context" do
     assert {:ok, %{}, [meta: %{}]} = OpentelemetryOban.InsertHandler.before_new(%{}, [])
   end

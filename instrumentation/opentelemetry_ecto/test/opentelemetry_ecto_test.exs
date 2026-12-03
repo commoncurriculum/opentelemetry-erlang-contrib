@@ -888,4 +888,15 @@ defmodule OpentelemetryEctoTest do
                       name: "SELECT users"
                     )}
   end
+
+  test "a query in a plain Task.async is a child of the caller's span" do
+    setup_instrumentation()
+
+    Tracer.with_span "caller" do
+      Task.await(Task.async(fn -> Repo.all(User) end))
+    end
+
+    assert_receive {:span, span(span_id: caller_span_id, name: "caller")}
+    assert_receive {:span, span(parent_span_id: ^caller_span_id, name: "SELECT users")}
+  end
 end

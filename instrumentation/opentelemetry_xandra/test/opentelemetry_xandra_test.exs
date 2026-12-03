@@ -83,5 +83,21 @@ defmodule OpentelemetryXandraTest do
       assert attributes[:"network.peer.address"] == "127.0.0.1"
       assert attributes[:"network.peer.port"] == 9042
     end
+
+    test "a query in a Task is a child of the caller's span" do
+      OpentelemetryXandra.setup()
+
+      conn = start_supervised!({Xandra, connect_timeout: 5_000})
+
+      parent_span_id =
+        OpenTelemetry.Tracer.with_span "parent" do
+          Task.async(fn -> Xandra.execute!(conn, "SELECT * FROM system.local", []) end)
+          |> Task.await()
+
+          OpenTelemetry.Span.span_id(OpenTelemetry.Tracer.current_span_ctx())
+        end
+
+      assert_receive {:span, span(name: "SELECT", parent_span_id: ^parent_span_id)}
+    end
   end
 end

@@ -55,12 +55,16 @@ defmodule OpentelemetryFinch.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.1"},
-      {:opentelemetry_api, "~> 1.4"},
+      {:opentelemetry_api, "== 1.5.2-cc.1",
+       github: "commoncurriculum/opentelemetry-erlang",
+       ref: "7388ff836770a0e53f084d3b4ff09ba707317883",
+       sparse: "apps/opentelemetry_api",
+       override: true},
       {:opentelemetry_api_experimental, "~> 0.6.0"},
       {:opentelemetry_semantic_conventions, "~> 1.27"},
       {:opentelemetry_telemetry,
        github: "commoncurriculum/opentelemetry-erlang-contrib",
-       ref: "fa6a00be0ef7a56754094f7580b1ff1ee5c3e478",
+       ref: "3bd71487959b01da3f267d156a4f903c80d4c502",
        sparse: "utilities/opentelemetry_telemetry"},
       {:opentelemetry, "== 1.7.0", only: [:dev, :test]},
       {:opentelemetry_exporter, "== 1.11.0", only: [:dev, :test]},

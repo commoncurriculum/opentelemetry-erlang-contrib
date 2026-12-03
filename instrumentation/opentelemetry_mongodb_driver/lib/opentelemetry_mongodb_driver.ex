@@ -6,8 +6,9 @@ defmodule OpentelemetryMongodbDriver do
   :exception]` telemetry events becomes a `CLIENT` span and a `db.client.operation.duration`
   measurement. An operation covers its retries and the server selection of each, so a retried
   write is one span, and a command that finds no server is a failed one. That covers network
-  errors and timeouts as well as server errors. The span is a child of the current span of the
-  process that ran the operation, or, in a task with no span of its own, of its caller's. A
+  errors and timeouts as well as server errors. The span is a child of the current context of
+  the process that ran the operation, which a `Task` inherits by the rule in
+  [Context propagation](https://github.com/commoncurriculum/opentelemetry-erlang-contrib/blob/main/docs/reference/context-propagation.md). A
   transaction's commit and abort, which the driver runs in the session process, are children of
   the current span of the process that committed or aborted.
   Requires the `:opentelemetry_telemetry` application, whose span store ends the span of a caller

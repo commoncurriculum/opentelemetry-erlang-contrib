@@ -198,43 +198,29 @@ defmodule OpentelemetryDataloaderTest do
   defp kv_query("test_keys", ids), do: Map.new(ids, &{&1, &1})
   defp kv_query({:comments, :post}, ids), do: Map.new(ids, &{&1, &1})
 
-  test "keeps a context already attached to self instead of a more distant $callers ancestor" do
-    test_pid = self()
+  test "a load in a plain Task.async is a child of the caller's span" do
+    OpentelemetryDataloader.setup()
 
-    ancestor_pid =
-      spawn(fn ->
-        "ancestor" |> OpenTelemetry.Tracer.start_span() |> OpenTelemetry.Tracer.set_current_span()
+    OpenTelemetry.Tracer.with_span "caller" do
+      Task.await(
+        Task.async(fn ->
+          Dataloader.new()
+          |> Dataloader.add_source(:kv, Dataloader.KV.new(&kv_query/2))
+          |> Dataloader.load(:kv, :test_maps, 1)
+          |> Dataloader.run()
+        end)
+      )
+    end
 
-        ancestor_trace_id =
-          OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
 
-        send(test_pid, {:ancestor_trace_id, ancestor_trace_id})
+    assert_receive {:span,
+                    span(
+                      name: "dataloader.run",
+                      span_id: run_span_id,
+                      parent_span_id: ^caller_span_id
+                    )}
 
-        receive do
-          :stop -> :ok
-        end
-      end)
-
-    assert_receive {:ancestor_trace_id, ancestor_trace_id}
-
-    Process.put(:"$callers", [ancestor_pid])
-    "self" |> OpenTelemetry.Tracer.start_span() |> OpenTelemetry.Tracer.set_current_span()
-    self_trace_id = OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
-
-    OpentelemetryDataloader.handle_event(
-      [:dataloader, :source, :run, :start],
-      %{},
-      %{},
-      %{tracer_id: OpentelemetryDataloader}
-    )
-
-    run_trace_id = OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
-
-    assert run_trace_id == self_trace_id
-    refute run_trace_id == ancestor_trace_id
-
-    send(ancestor_pid, :stop)
-    OpenTelemetry.Tracer.end_span()
-    OpenTelemetry.Tracer.end_span()
+    assert_receive {:span, span(name: "dataloader.batch", parent_span_id: ^run_span_id)}
   end
 end

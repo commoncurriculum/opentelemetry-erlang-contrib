@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+  * A query in a `Task` is a child of the span the `Task` inherits by the rule in [Context propagation](../../docs/reference/context-propagation.md). Needs `opentelemetry_api` `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang; drops the unused `opentelemetry_process_propagator` dependency.
+
 ## v0.2.0
 
   * Rename `OpenTelemetryXandra` to `OpentelemetryXandra` (notice the case change) to be in line with other libraries in this collection.

@@ -1,55 +1,95 @@
-# Context propagation precedence
+# Context propagation
 
-Specification for resolving the parent OTel context in `:telemetry` handlers
-that run in a different process than the one that emitted the event.
+How a `:telemetry` handler finds the parent of the span it starts, in the
+packages built on `opentelemetry_api` `1.5.2-cc.1` from
+[commoncurriculum/opentelemetry-erlang](https://github.com/commoncurriculum/opentelemetry-erlang).
 
-## Mechanisms
+## The rule
 
-| Mechanism | Role |
-| --------- | ---- |
-| `OpentelemetryProcessPropagator.fetch_ctx/1` | Reads the OTel context already attached to a given pid's process dictionary (`$__current_otel_ctx`). |
-| `OpentelemetryProcessPropagator.fetch_parent_ctx/2` | Walks the `$callers` (or other configured key) process-dictionary chain, up to `MaxDepth` ancestors, and returns the first attached context found. |
-| `OpenTelemetry.Ctx.attach/1` | Makes a context current for the calling process; returns a token for detaching later. |
+A process inherits its context once, at its first context read or write
+(`attach/1` included):
 
-## The precedence guard
+- It takes the current context of the first process in its `$callers` that
+  has used its own context.
+- Callers that have never used their context are skipped.
+- A caller that has exited, or is not a pid on the local node, stops the
+  walk: the process starts with an empty context.
+- A caller that has used its context and holds none, such as one that called
+  `OpenTelemetry.Ctx.clear/0`, also gives an empty context.
 
-A `:telemetry` handler runs in whatever process emitted the event. That
-process may already have its own context attached — for example, another
-instrumentation package already started a span there. `fetch_parent_ctx/2`
-does not know about that: it only walks `$callers`, so it can return a more
-distant ancestor's context even when a closer, already-current one exists.
+After that first operation the process holds its own context, and later
+changes in its callers do not reach it.
 
-Handlers that call `fetch_parent_ctx/2` unconditionally therefore risk
-overwriting a closer, correct parent with a more distant one, misparenting
-the span it's about to start. The guard checks `fetch_ctx(self())` first and
-only falls back to the `$callers` walk when nothing is attached locally:
+So a `Task` started under a span is a child of that span without any wrapper.
+A fire-and-forget `Task` whose direct caller exited before the task first used
+its context starts a new trace; such code should capture the context with
+`OpenTelemetry.Ctx.get_current/0` and attach it in the task.
+
+## Another process's context
+
+`OpenTelemetry.Ctx.get_current(pid)` (`otel_ctx:get_current/1`) returns
+another process's current context: its own, or, if it has not used one yet,
+the one it would inherit by the rule above, read without writing into it. An
+exited or remote process, or a term that is not a pid, gives an empty context;
+it never raises.
+
+## What handlers do
+
+A handler that runs in the process that emitted the event starts its span
+under the current context. It does not walk `$callers` or attach a context it
+found there: the API has already done that, by the rule above.
+
+A handler that runs in a driver's process on behalf of a caller, such as a
+MongoDB command, starts its span under `get_current(Caller)`.
+`otel_db_client` in `opentelemetry_telemetry` does both.
+
+## Dependencies in a consuming app
+
+Each library here declares the fork's `opentelemetry_api` with `override: true`
+because its other dependencies, such as the SDK, the exporter and Hex's
+`opentelemetry_telemetry`, declare the Hex package, and Mix refuses one
+dependency from two sources unless one overrides the other. An app that
+combines these libraries with its own Hex packages meets the same conflict, so
+it declares the override too.
+
+These packages require `opentelemetry_api` `== 1.5.2-cc.1` from the fork, but
+the SDK, the exporter and other Hex packages require the Hex
+`opentelemetry_api`, so the app's own `mix.exs` must override it:
 
 ```elixir
-parent_ctx =
-  case OpentelemetryProcessPropagator.fetch_ctx(self()) do
-    :undefined -> OpentelemetryProcessPropagator.fetch_parent_ctx(depth, :"$callers")
-    ctx -> ctx
-  end
-
-if parent_ctx != :undefined do
-  OpenTelemetry.Ctx.attach(parent_ctx)
-end
+{:opentelemetry_api, "== 1.5.2-cc.1",
+ github: "commoncurriculum/opentelemetry-erlang",
+ ref: "<the ref these packages pin>",
+ sparse: "apps/opentelemetry_api",
+ override: true},
 ```
 
-## Packages implementing the guard
+`otel_db_client` and the span store `otel_telemetry_spans` exist only in this
+repository's `opentelemetry_telemetry`. Postgrex, ch, MongoDB and Finch, which
+use them, take it from here; packages that need only what Hex has, such as
+Oban, Dataloader, Xandra and Phoenix, take it from Hex. An app that combines
+the two must override it with this repository's:
 
-| Package | `MaxDepth` | Handler(s) |
-| ------- | ---------- | ---------- |
-| `opentelemetry_ecto` | 1 | query span start |
-| `opentelemetry_redix` | 1 | command span start |
-| `opentelemetry_dataloader` | 4 | `run` and `batch` span start |
+```elixir
+{:opentelemetry_telemetry,
+ github: "commoncurriculum/opentelemetry-erlang-contrib",
+ ref: "<the ref these packages pin>",
+ sparse: "utilities/opentelemetry_telemetry",
+ override: true},
+```
 
-## Failure mode without the guard
+Use the same refs the packages' own `mix.exs` files pin; CI checks that they
+agree across this repository.
 
-Concretely: a process starts a span (e.g. Absinthe resolving a field), then
-calls into Dataloader, which schedules work through `$callers`-tracked
-processes. A handler that calls `fetch_parent_ctx/2` unconditionally
-overwrites the Absinthe-attached context with whatever it finds walking
-`$callers`, so the resulting span attaches to the wrong ancestor
-(`Phoenix -> Dataloader` instead of `Phoenix -> Absinthe -> Dataloader`).
-The guard preserves the closer, already-attached context instead.
+## Packages
+
+| Package | Parent of its spans |
+| ------- | ------------------- |
+| `opentelemetry_ecto` | current context |
+| `opentelemetry_redix` | current context |
+| `opentelemetry_dataloader` | current context |
+| `opentelemetry_oban` | `send` spans: current context, which the `insert` worker hook also writes into the job's meta |
+| `opentelemetry_xandra` | current context |
+| `opentelemetry_finch` | current context |
+| `opentelemetry_telemetry` (`otel_db_client`) | `get_current(Caller)` |
+| `opentelemetry_postgrex`, `opentelemetry_ch`, `opentelemetry_mongodb_driver` | through `otel_db_client` |

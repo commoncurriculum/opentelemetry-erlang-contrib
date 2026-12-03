@@ -37,6 +37,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Fork pins agree
+        run: .github/scripts/check-fork-pins.sh
       - name: Packages to test
         id: matrix
         env:

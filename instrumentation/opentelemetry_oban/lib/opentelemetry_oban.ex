@@ -22,6 +22,7 @@ defmodule OpentelemetryOban do
 
   alias Ecto.Changeset
   alias OpentelemetryOban.InsertHandler
+  alias OpentelemetryOban.TraceContext
 
   require Logger
 
@@ -75,9 +76,18 @@ defmodule OpentelemetryOban do
       wrapper. Each insert records the producer span `insert/2` records (`send <worker>`, or `send`
       for `insert_all/2`); use this or the wrapper, not both, or an insert gets two. With Oban Pro
       loaded, a global worker hook also writes the current trace context into the job's meta, so
-      the job's `process` span links to the trace that enqueued it; a process with no span of its
-      own uses its `$callers`' context. Set to `[]` to turn it on. Needs Oban 2.17 or later;
-      on older versions `setup/1` raises `ArgumentError`.
+      the job's `process` span links to the trace that enqueued it; in a `Task`, that is the
+      context the `Task` inherits by the rule in [Context propagation][context-propagation].
+      The hook leaves meta that already carries a span context untouched, since Oban Pro
+      re-inserts jobs from processes with no trace context. It cannot tell such a re-insert from
+      meta copied from an old job (`new(args, meta: job.meta)`), so that job keeps the old job's
+      trace; only the `insert/3` wrappers replace it, swapping any trace context field in meta
+      (`traceparent`, `tracestate`, `baggage`, in any key case, string or atom) for the current
+      context's. Without a span context in meta, the hook adds the current context's fields,
+      keeping meta's own value for any of them it already has. Set to `[]` to turn it on. Needs
+      Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
+
+      [context-propagation]: https://github.com/commoncurriculum/opentelemetry-erlang-contrib/blob/main/docs/reference/context-propagation.md
       """
     ],
     queue_metrics: [
@@ -161,7 +171,7 @@ defmodule OpentelemetryOban do
 
   def insert(name, %Changeset{} = changeset, opts) do
     traced(:insert_job, %{changeset: changeset}, fn ->
-      result = Oban.insert(name, put_trace_context(changeset), opts)
+      result = Oban.insert(name, put_trace_context(changeset, TraceContext.replacer()), opts)
       {result, job_metadata(result)}
     end)
   end
@@ -201,7 +211,15 @@ defmodule OpentelemetryOban do
 
   def insert_all(name, changesets, opts) when is_insertable(changesets) and is_list(opts) do
     traced(:insert_all_jobs, %{changesets: changesets}, fn ->
-      jobs = Oban.insert_all(name, map_changesets(changesets, &put_trace_context/1), opts)
+      replace = TraceContext.replacer()
+
+      jobs =
+        Oban.insert_all(
+          name,
+          map_changesets(changesets, &put_trace_context(&1, replace)),
+          opts
+        )
+
       {jobs, %{jobs: jobs}}
     end)
   end
@@ -251,18 +269,11 @@ defmodule OpentelemetryOban do
 
   defp map_changesets(empty_or_improper_tail, _fun), do: empty_or_improper_tail
 
-  defp put_trace_context(%Changeset{} = changeset) do
-    case Changeset.get_field(changeset, :meta) do
-      meta when is_nil(meta) or (is_map(meta) and not is_struct(meta)) ->
-        carrier = Map.new(:otel_propagator_text_map.inject([]))
-        Changeset.change(changeset, meta: Map.merge(meta || %{}, carrier))
-
-      _not_a_map ->
-        changeset
-    end
+  defp put_trace_context(%Changeset{} = changeset, replace) do
+    Changeset.change(changeset, meta: replace.(Changeset.get_field(changeset, :meta)))
   end
 
-  defp put_trace_context(not_a_changeset), do: not_a_changeset
+  defp put_trace_context(not_a_changeset, _replace), do: not_a_changeset
 
   defp job_metadata({:ok, job}), do: %{job: job}
   defp job_metadata(_not_inserted), do: %{}

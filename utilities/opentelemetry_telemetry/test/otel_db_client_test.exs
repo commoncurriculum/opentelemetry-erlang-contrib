@@ -108,6 +108,53 @@ defmodule OtelDbClientTest do
     assert_receive {:span, span(name: "test", parent_span_id: ^caller_span_id)}
   end
 
+  test "a query run in another process for a Task that never used its context is a child of the span the Task inherits" do
+    ref = make_ref()
+    test_pid = self()
+
+    :otel_tracer.with_span(:opentelemetry.get_tracer(), "caller", %{}, fn _ctx ->
+      task =
+        Task.async(fn ->
+          send(test_pid, :task_started)
+
+          receive do
+            :done -> :ok
+          end
+        end)
+
+      assert_receive :task_started
+
+      spawn(fn ->
+        :otel_db_client.start(__MODULE__, ref, %{"db.system.name": :test}, %{}, task.pid)
+        :otel_db_client.stop(ref, 1_000, fn _span -> {%{}, %{}} end)
+        send(test_pid, :query_done)
+      end)
+
+      assert_receive :query_done
+      send(task.pid, :done)
+      Task.await(task)
+    end)
+
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+    assert_receive {:span, span(name: "test", parent_span_id: ^caller_span_id)}
+  end
+
+  test "a query in a plain Task.async is a child of the caller's span" do
+    ref = make_ref()
+
+    :otel_tracer.with_span(:opentelemetry.get_tracer(), "caller", %{}, fn _ctx ->
+      Task.await(
+        Task.async(fn ->
+          :otel_db_client.start(__MODULE__, ref, %{"db.system.name": :test}, %{})
+          :otel_db_client.stop(ref, 1_000, fn _span -> {%{}, %{}} end)
+        end)
+      )
+    end)
+
+    assert_receive {:span, span(name: "caller", span_id: caller_span_id)}
+    assert_receive {:span, span(name: "test", parent_span_id: ^caller_span_id)}
+  end
+
   test "a query in a process its caller spawned through a relay is a child of the caller's span" do
     ref = make_ref()
 

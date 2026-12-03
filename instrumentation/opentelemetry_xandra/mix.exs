@@ -53,8 +53,11 @@ defmodule OpentelemetryXandra.MixProject do
       {:xandra, "== 0.20.0", only: [:dev, :test]},
 
       # Library dependencies
-      {:opentelemetry_api, "~> 1.0"},
-      {:opentelemetry_process_propagator, "~> 0.4"},
+      {:opentelemetry_api, "== 1.5.2-cc.1",
+       github: "commoncurriculum/opentelemetry-erlang",
+       ref: "7388ff836770a0e53f084d3b4ff09ba707317883",
+       sparse: "apps/opentelemetry_api",
+       override: true},
       {:opentelemetry_telemetry, "~> 1.1"},
       {:telemetry, "~> 0.4 or ~> 1.0"}
     ]

@@ -39,10 +39,11 @@ start(Module, Key, Attributes, SpanAttributes) ->
     start(Module, Key, Attributes, SpanAttributes, self()).
 
 %% Caller is the process the query runs for, when the driver runs it in another process: the span
-%% is a child of the caller's current span.
+%% is a child of the caller's current or inherited context.
 -spec start(module(), reference(), map(), map(), pid()) -> ok.
 start(Module, Key, Attributes, SpanAttributes, Caller) ->
-    Span = otel_tracer:start_span(parent_context(Caller), tracer(Module), span_name(Attributes), #{
+    Parent = otel_ctx:get_current(Caller),
+    Span = otel_tracer:start_span(Parent, tracer(Module), span_name(Attributes), #{
         kind => client,
         attributes => maps:merge(Attributes, SpanAttributes)
     }),
@@ -127,28 +128,6 @@ fail(Span, #{'error.type' := Type}) ->
     otel_span:set_status(Span, opentelemetry:status(error, Type));
 fail(_Span, _Errors) ->
     ok.
-
-parent_context(Caller) when Caller =/= self() ->
-    case opentelemetry_process_propagator:fetch_ctx(Caller) of
-        undefined -> parent_context(self());
-        Ctx -> Ctx
-    end;
-parent_context(_Self) ->
-    Ctx = otel_ctx:get_current(),
-    case otel_tracer:current_span_ctx(Ctx) of
-        undefined ->
-            Callers =
-                case get('$callers') of
-                    undefined -> [];
-                    Pids -> Pids
-                end,
-            case opentelemetry_process_propagator:fetch_parent_ctx(length(Callers), '$callers') of
-                undefined -> Ctx;
-                Parent -> Parent
-            end;
-        _Span ->
-            Ctx
-    end.
 
 tracer(Module) ->
     opentelemetry:get_application_tracer(Module).

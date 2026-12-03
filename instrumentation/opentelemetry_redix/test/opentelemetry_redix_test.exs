@@ -51,6 +51,20 @@ defmodule OpentelemetryRedixTest do
            } == :otel_attributes.map(attributes)
   end
 
+  test "a command in a plain Task.async is a child of the caller's span" do
+    OpentelemetryRedix.setup()
+
+    conn = start_supervised!({Redix, []})
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      caller_span_id = OpenTelemetry.Span.span_id(OpenTelemetry.Tracer.current_span_ctx())
+
+      {:ok, "OK"} = Task.await(Task.async(fn -> Redix.command(conn, ["SET", "foo", "bar"]) end))
+
+      assert_receive {:span, span(name: "SET", parent_span_id: ^caller_span_id)}
+    end
+  end
+
   test "records span on mixed-command pipelines" do
     OpentelemetryRedix.setup()
 
