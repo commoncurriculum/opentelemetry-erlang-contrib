@@ -64,7 +64,7 @@ defmodule OpentelemetryFinch.MixProject do
       {:opentelemetry_semantic_conventions, "~> 1.27"},
       {:opentelemetry_telemetry,
        github: "commoncurriculum/opentelemetry-erlang-contrib",
-       ref: "3bd71487959b01da3f267d156a4f903c80d4c502",
+       ref: "a8f36c35ecd629a8739904792d7ee2a6b8424ead",
        sparse: "utilities/opentelemetry_telemetry"},
       {:opentelemetry, "== 1.7.0", only: [:dev, :test]},
       {:opentelemetry_exporter, "== 1.11.0", only: [:dev, :test]},
