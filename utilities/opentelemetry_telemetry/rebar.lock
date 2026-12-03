@@ -1,7 +1,7 @@
 {"1.2.0",
 [{<<"opentelemetry_api">>,
   {git_subdir,"https://github.com/commoncurriculum/opentelemetry-erlang.git",
-              {ref,"fd3e9d8f8af18a72c19331af8069e35fb2e916b1"},
+              {ref,"7388ff836770a0e53f084d3b4ff09ba707317883"},
               "apps/opentelemetry_api"},
   0},
  {<<"opentelemetry_api_experimental">>,
