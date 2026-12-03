@@ -345,6 +345,48 @@ defmodule OpentelemetryOban.JobHandlerTest do
 
       assert first_process_trace_id != second_process_trace_id
     end
+
+    test "process span is a root even when the job process context carries an unsampled span" do
+      OpentelemetryOban.insert(TestJobWithInnerSpan.new(%{}))
+
+      assert_receive {:span,
+                      span(
+                        name: "send TestJobWithInnerSpan",
+                        trace_id: send_trace_id,
+                        span_id: send_span_id
+                      )}
+
+      unsampled_trace_id = :otel_id_generator.generate_trace_id()
+
+      OpenTelemetry.Tracer.set_current_span(
+        :otel_tracer.non_recording_span(
+          unsampled_trace_id,
+          :otel_id_generator.generate_span_id(),
+          0
+        )
+      )
+
+      assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
+
+      assert_receive {:span,
+                      span(
+                        name: "process TestJobWithInnerSpan",
+                        trace_id: process_trace_id,
+                        span_id: process_span_id,
+                        parent_span_id: :undefined,
+                        links: links
+                      )}
+
+      [link(trace_id: ^send_trace_id, span_id: ^send_span_id)] = :otel_links.list(links)
+      assert process_trace_id not in [send_trace_id, unsampled_trace_id]
+
+      assert_receive {:span,
+                      span(
+                        name: "span inside the job",
+                        trace_id: ^process_trace_id,
+                        parent_span_id: ^process_span_id
+                      )}
+    end
   end
 
   describe "span_relationship: :none" do
@@ -409,6 +451,41 @@ defmodule OpentelemetryOban.JobHandlerTest do
                         name: "span inside the job",
                         kind: :internal,
                         trace_id: ^trace_id,
+                        parent_span_id: ^process_span_id
+                      )}
+    end
+
+    test "process span is a root even when the job process context carries an unsampled span" do
+      OpentelemetryOban.insert(TestJobWithInnerSpan.new(%{}))
+
+      unsampled_trace_id = :otel_id_generator.generate_trace_id()
+
+      OpenTelemetry.Tracer.set_current_span(
+        :otel_tracer.non_recording_span(
+          unsampled_trace_id,
+          :otel_id_generator.generate_span_id(),
+          0
+        )
+      )
+
+      assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
+
+      assert_receive {:span,
+                      span(
+                        name: "process TestJobWithInnerSpan",
+                        trace_id: process_trace_id,
+                        span_id: process_span_id,
+                        parent_span_id: :undefined,
+                        links: links
+                      )}
+
+      assert [] == :otel_links.list(links)
+      assert process_trace_id != unsampled_trace_id
+
+      assert_receive {:span,
+                      span(
+                        name: "span inside the job",
+                        trace_id: ^process_trace_id,
                         parent_span_id: ^process_span_id
                       )}
     end

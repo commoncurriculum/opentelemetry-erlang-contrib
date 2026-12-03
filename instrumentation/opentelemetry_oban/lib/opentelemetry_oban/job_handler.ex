@@ -235,8 +235,16 @@ defmodule OpentelemetryOban.JobHandler do
   end
 
   defp setup_context_propagation(job_meta, :child), do: extract_and_attach(job_meta)
-  defp setup_context_propagation(job_meta, :link), do: link_from_propagated_ctx(job_meta)
-  defp setup_context_propagation(_job_meta, :none), do: []
+
+  defp setup_context_propagation(job_meta, :link) do
+    Tracer.set_current_span(:undefined)
+    link_from_propagated_ctx(job_meta)
+  end
+
+  defp setup_context_propagation(_job_meta, :none) do
+    Tracer.set_current_span(:undefined)
+    []
+  end
 
   defp extract_and_attach(job_meta) do
     case get_propagated_ctx(job_meta) do
