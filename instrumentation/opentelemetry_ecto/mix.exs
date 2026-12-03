@@ -71,7 +71,7 @@ defmodule OpentelemetryEcto.MixProject do
       {:telemetry, "~> 1.0"},
       {:opentelemetry_api,
        github: "commoncurriculum/opentelemetry-erlang",
-       ref: "4545ce730bfc068bfe8b23e54b32148948f57bf8",
+       ref: "262e5b0963c292ccbead739a17edc702f8e3fd0b",
        sparse: "apps/opentelemetry_api",
        override: true},
       {:opentelemetry_semantic_conventions, "~> 1.27"},
