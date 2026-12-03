@@ -53,9 +53,9 @@ defmodule OpentelemetryOban.MixProject do
     [
       {:oban, "~> 2.0"},
       {:oban_met, "~> 1.0", optional: true},
-      {:opentelemetry_api,
+      {:opentelemetry_api, "== 1.5.1-cc.1",
        github: "commoncurriculum/opentelemetry-erlang",
-       ref: "262e5b0963c292ccbead739a17edc702f8e3fd0b",
+       ref: "6dac254d251616b69212fa5d206cd8faa7979697",
        sparse: "apps/opentelemetry_api",
        override: true},
       {:opentelemetry_api_experimental, "~> 0.6.0"},

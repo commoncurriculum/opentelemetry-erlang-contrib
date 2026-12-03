@@ -22,6 +22,7 @@ defmodule OpentelemetryOban do
 
   alias Ecto.Changeset
   alias OpentelemetryOban.InsertHandler
+  alias OpentelemetryOban.TraceContext
 
   require Logger
 
@@ -75,9 +76,12 @@ defmodule OpentelemetryOban do
       wrapper. Each insert records the producer span `insert/2` records (`send <worker>`, or `send`
       for `insert_all/2`); use this or the wrapper, not both, or an insert gets two. With Oban Pro
       loaded, a global worker hook also writes the current trace context into the job's meta, so
-      the job's `process` span links to the trace that enqueued it; a process with no span of its
-      own uses its `$callers`' context. Set to `[]` to turn it on. Needs Oban 2.17 or later;
-      on older versions `setup/1` raises `ArgumentError`.
+      the job's `process` span links to the trace that enqueued it. The hook writes the current
+      context, so a `Task` that has not used its own context yet writes the one it inherits from
+      its `$callers` under the API's rule (commoncurriculum/opentelemetry-erlang): the first
+      caller that has used its context, at the `Task`'s first context operation, and none past a
+      caller that has exited. A trace context key already in the job's meta is kept. Set to `[]`
+      to turn it on. Needs Oban 2.17 or later; on older versions `setup/1` raises `ArgumentError`.
       """
     ],
     queue_metrics: [
@@ -251,16 +255,8 @@ defmodule OpentelemetryOban do
 
   defp map_changesets(empty_or_improper_tail, _fun), do: empty_or_improper_tail
 
-  defp put_trace_context(%Changeset{} = changeset) do
-    case Changeset.get_field(changeset, :meta) do
-      meta when is_nil(meta) or (is_map(meta) and not is_struct(meta)) ->
-        carrier = Map.new(:otel_propagator_text_map.inject([]))
-        Changeset.change(changeset, meta: Map.merge(meta || %{}, carrier))
-
-      _not_a_map ->
-        changeset
-    end
-  end
+  defp put_trace_context(%Changeset{} = changeset),
+    do: Changeset.change(changeset, meta: TraceContext.put(Changeset.get_field(changeset, :meta)))
 
   defp put_trace_context(not_a_changeset), do: not_a_changeset
 

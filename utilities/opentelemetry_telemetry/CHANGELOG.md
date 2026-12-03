@@ -50,11 +50,18 @@
   `otel_db_lexer_ch`, and the summary is `otel_db_summary`; `otel_db_query_text:sql/3` and
   `summary/2` are gone.
 
-* `otel_db_client` parents a query run for its own process on `otel_ctx:get_current/0` and no
-  longer walks `$callers` itself. It needs an `opentelemetry_api` whose current context inherits a
-  `$callers` ancestor's (commoncurriculum/opentelemetry-erlang); that walk passes over callers that
-  only relay work, such as the server Cachex 4.1 runs a fetch fallback under, so their queries are
-  still not root spans.
+* `otel_db_client` parents a query on `otel_ctx:get_current(Caller)`, its own process's current
+  context or, for a query a driver runs on behalf of another process, that process's. It no longer
+  walks `$callers` or reads another process's dictionary itself, and drops the
+  `opentelemetry_process_propagator` dependency. It needs `opentelemetry_api` `1.5.1-cc.1` from
+  commoncurriculum/opentelemetry-erlang, which `rebar.config` now names. In that API a process
+  inherits its context once, at its first context read or write, from the first of its
+  `$callers` that has used its own context. The walk skips callers that have never used theirs,
+  such as a process that only relays work, and stops at a caller that has used its context and
+  holds none, or that has exited or is on another node. So a fire-and-forget `Task` whose caller
+  exited before the task's first context operation starts a new trace. `get_current(Caller)`
+  applies the same rule to a `Caller` that has not used its context yet, without writing into it,
+  so a MongoDB command sent from a fresh `Task` is a child of the span that `Task` inherits.
 
 * Do not attempt to end a span with if the ctx is undefined.
 

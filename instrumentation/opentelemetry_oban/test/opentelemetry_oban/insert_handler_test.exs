@@ -173,6 +173,19 @@ defmodule OpentelemetryOban.InsertHandlerTest do
     end
   end
 
+  test "the worker hook keeps a trace context already in meta" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      assert {:ok, %{}, opts} =
+               OpentelemetryOban.InsertHandler.before_new(%{},
+                 meta: %{"traceparent" => traceparent}
+               )
+
+      assert opts[:meta]["traceparent"] == traceparent
+    end
+  end
+
   test "the worker hook with no trace anywhere leaves the job without trace context" do
     assert {:ok, %{}, [meta: %{}]} = OpentelemetryOban.InsertHandler.before_new(%{}, [])
   end

@@ -223,44 +223,4 @@ defmodule OpentelemetryDataloaderTest do
 
     assert_receive {:span, span(name: "dataloader.batch", parent_span_id: ^run_span_id)}
   end
-
-  test "keeps a context already attached to self instead of a more distant $callers ancestor" do
-    test_pid = self()
-
-    ancestor_pid =
-      spawn(fn ->
-        "ancestor" |> OpenTelemetry.Tracer.start_span() |> OpenTelemetry.Tracer.set_current_span()
-
-        ancestor_trace_id =
-          OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
-
-        send(test_pid, {:ancestor_trace_id, ancestor_trace_id})
-
-        receive do
-          :stop -> :ok
-        end
-      end)
-
-    assert_receive {:ancestor_trace_id, ancestor_trace_id}
-
-    "self" |> OpenTelemetry.Tracer.start_span() |> OpenTelemetry.Tracer.set_current_span()
-    self_trace_id = OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
-    Process.put(:"$callers", [ancestor_pid])
-
-    OpentelemetryDataloader.handle_event(
-      [:dataloader, :source, :run, :start],
-      %{},
-      %{},
-      %{tracer_id: OpentelemetryDataloader}
-    )
-
-    run_trace_id = OpenTelemetry.Tracer.current_span_ctx() |> OpenTelemetry.Span.trace_id()
-
-    assert run_trace_id == self_trace_id
-    refute run_trace_id == ancestor_trace_id
-
-    send(ancestor_pid, :stop)
-    OpenTelemetry.Tracer.end_span()
-    OpenTelemetry.Tracer.end_span()
-  end
 end

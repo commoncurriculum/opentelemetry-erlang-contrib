@@ -5,8 +5,14 @@
 ### Changed
 
 * The `insert: []` worker hook writes the current context into a job's meta and no longer walks
-  `$callers` itself; it needs an `opentelemetry_api` whose current context inherits a `$callers`
-  ancestor's (commoncurriculum/opentelemetry-erlang).
+  `$callers` itself. It needs `opentelemetry_api` `1.5.1-cc.1` from
+  commoncurriculum/opentelemetry-erlang. In that API a process inherits its context once, at its
+  first context read or write, from the first of its `$callers` that has used its own context.
+  The walk skips callers that have never used theirs and stops at a caller that has exited or is
+  on another node, so a fire-and-forget `Task` whose caller exited before the task's first
+  context operation enqueues without a trace context.
+* The worker hook and the `insert/3` wrapper write the trace context the same way, and a trace
+  context key already in the job's meta wins over theirs. The wrapper used to overwrite it.
 * Job and insert spans are named after the worker instead of the queue: `process <worker>` and
   `send <worker>`, such as `process MyApp.Workers.SendEmail`. A queue name says nothing about the job
   when one queue runs many workers; the queue stays in `messaging.destination.name`. An `insert_all`

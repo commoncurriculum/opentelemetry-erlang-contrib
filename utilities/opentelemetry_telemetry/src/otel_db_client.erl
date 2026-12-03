@@ -42,7 +42,7 @@ start(Module, Key, Attributes, SpanAttributes) ->
 %% is a child of the caller's current span.
 -spec start(module(), reference(), map(), map(), pid()) -> ok.
 start(Module, Key, Attributes, SpanAttributes, Caller) ->
-    Span = otel_tracer:start_span(parent_context(Caller), tracer(Module), span_name(Attributes), #{
+    Span = otel_tracer:start_span(otel_ctx:get_current(Caller), tracer(Module), span_name(Attributes), #{
         kind => client,
         attributes => maps:merge(Attributes, SpanAttributes)
     }),
@@ -127,14 +127,6 @@ fail(Span, #{'error.type' := Type}) ->
     otel_span:set_status(Span, opentelemetry:status(error, Type));
 fail(_Span, _Errors) ->
     ok.
-
-parent_context(Caller) when Caller =/= self() ->
-    case opentelemetry_process_propagator:fetch_ctx(Caller) of
-        undefined -> parent_context(self());
-        Ctx -> Ctx
-    end;
-parent_context(_Self) ->
-    otel_ctx:get_current().
 
 tracer(Module) ->
     opentelemetry:get_application_tracer(Module).

@@ -41,12 +41,11 @@ defmodule OpentelemetryTelemetry.MixProject do
   defp deps(rebar) do
     rebar
     |> Enum.map(fn
-      {:opentelemetry_api, _version} ->
-        {:opentelemetry_api,
-         github: "commoncurriculum/opentelemetry-erlang",
-         ref: "262e5b0963c292ccbead739a17edc702f8e3fd0b",
-         sparse: "apps/opentelemetry_api",
-         override: true}
+      {dep, {:git, url, {:ref, ref}}} ->
+        {dep, git: to_string(url), ref: to_string(ref), override: true}
+
+      {dep, {:git_subdir, url, {:ref, ref}, dir}} ->
+        {dep, git: to_string(url), ref: to_string(ref), sparse: to_string(dir), override: true}
 
       {dep, version} ->
         {dep, to_string(version)}

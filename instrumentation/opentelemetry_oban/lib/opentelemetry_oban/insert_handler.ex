@@ -2,6 +2,7 @@ defmodule OpentelemetryOban.InsertHandler do
   @moduledoc false
 
   alias OpentelemetryOban.SendSpan
+  alias OpentelemetryOban.TraceContext
 
   require Logger
 
@@ -60,12 +61,7 @@ defmodule OpentelemetryOban.InsertHandler do
 
   def before_new(args, opts) do
     traced_opts =
-      guard(fn ->
-        carrier =
-          Map.new(:otel_propagator_text_map.inject_from(OpenTelemetry.Ctx.get_current(), []))
-
-        Keyword.update(opts, :meta, carrier, &Map.merge(carrier, &1 || %{}))
-      end)
+      guard(fn -> Keyword.put(opts, :meta, TraceContext.put(Keyword.get(opts, :meta))) end)
 
     {:ok, args, traced_opts || opts}
   end

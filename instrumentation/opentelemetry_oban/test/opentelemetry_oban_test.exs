@@ -79,6 +79,17 @@ defmodule OpentelemetryObanTest do
     assert job.meta["foo"] == "bar"
   end
 
+  test "a trace context already in meta is kept over the insert's" do
+    traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+    OpenTelemetry.Tracer.with_span "caller" do
+      OpentelemetryOban.insert(TestJob.new(%{}, meta: %{"traceparent" => traceparent}))
+    end
+
+    assert [job] = all_enqueued()
+    assert job.meta["traceparent"] == traceparent
+  end
+
   test "tracing information is propagated between send and process" do
     OpentelemetryOban.insert(TestJob.new(%{}))
     assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
