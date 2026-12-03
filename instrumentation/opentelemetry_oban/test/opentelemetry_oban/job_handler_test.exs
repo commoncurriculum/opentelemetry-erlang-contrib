@@ -133,7 +133,7 @@ defmodule OpentelemetryOban.JobHandlerTest do
     end
   end
 
-  for relationship <- [:link, :child] do
+  for relationship <- [:link, :child, :none] do
     @relationship relationship
 
     describe "span_relationship: #{relationship}, a job whose meta is nil" do
