@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `clickhouse.query.id` on every span: the id ClickHouse ran the query under, from ch's
+  `:query_id` telemetry metadata.
+
 * A query in a `Task` is a child of the span the `Task` inherits by the rule in
   [Context propagation](../../docs/reference/context-propagation.md). Needs `opentelemetry_api`
   `1.5.2-cc.1` from commoncurriculum/opentelemetry-erlang; drops `opentelemetry_process_propagator`.

@@ -36,6 +36,9 @@ defmodule OpentelemetryCh do
     * `db.response.returned_rows` - the rows a read returned, when ch reports them
     * `db.response.status_code` - the ClickHouse error code, when the query failed with one
     * `error.type` - the ClickHouse error code, or the error's module when it has no code
+    * `clickhouse.query.id` - the id ClickHouse ran the query under, which finds its rows in
+      `system.query_log` and, for an async insert, `system.asynchronous_insert_log`; left out
+      with a ch that does not report it
 
   Spans are named after `db.query.summary`, or, for a statement with no operation it knows, the
   table or the database.
@@ -43,8 +46,8 @@ defmodule OpentelemetryCh do
   ## Metrics
 
   `db.client.operation.duration` is a histogram in seconds, recorded through
-  `opentelemetry_api_experimental` with the attributes above except `db.query.text` and
-  `db.response.returned_rows`.
+  `opentelemetry_api_experimental` with the attributes above except `db.query.text`,
+  `db.response.returned_rows` and `clickhouse.query.id`.
   """
 
   alias OpenTelemetry.SemConv.ErrorAttributes
@@ -103,7 +106,7 @@ defmodule OpentelemetryCh do
       __MODULE__,
       metadata.telemetry_span_context,
       Map.merge(connection_attributes(metadata), statement_attributes),
-      span_attributes
+      maybe_put(span_attributes, :"clickhouse.query.id", Map.get(metadata, :query_id))
     )
   end
 
