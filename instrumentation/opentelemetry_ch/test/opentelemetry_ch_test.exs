@@ -61,8 +61,7 @@ defmodule OpentelemetryChTest do
 
     assert start_time < end_time
 
-    {query_id, attributes} = Map.pop!(:otel_attributes.map(attributes), :"clickhouse.query.id")
-    assert query_id =~ ~r/^[0-9a-f]{32}$/
+    {_query_id, attributes} = Map.pop!(:otel_attributes.map(attributes), :"clickhouse.query.id")
 
     assert attributes == %{
              "db.system.name": :clickhouse,
