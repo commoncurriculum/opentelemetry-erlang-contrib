@@ -3,7 +3,7 @@
 ## Unreleased
 
 * `clickhouse.query.id` on every span: the id ClickHouse ran the query under, from ch's
-  `:query_id` telemetry metadata.
+  `:query_id` telemetry metadata, which commoncurriculum/ch reports from 7123e9d.
 
 * A query in a `Task` is a child of the span the `Task` inherits by the rule in
   [Context propagation](../../docs/reference/context-propagation.md). Needs `opentelemetry_api`

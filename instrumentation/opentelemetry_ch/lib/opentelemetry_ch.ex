@@ -38,7 +38,7 @@ defmodule OpentelemetryCh do
     * `error.type` - the ClickHouse error code, or the error's module when it has no code
     * `clickhouse.query.id` - the id ClickHouse ran the query under, which finds its rows in
       `system.query_log` and, for an async insert, `system.asynchronous_insert_log`; left out
-      with a ch that does not report it
+      with a ch that does not report it (commoncurriculum/ch reports it from 7123e9d)
 
   Spans are named after `db.query.summary`, or, for a statement with no operation it knows, the
   table or the database.
