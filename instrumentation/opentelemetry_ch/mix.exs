@@ -44,7 +44,7 @@ defmodule OpentelemetryCh.MixProject do
       {:ex_doc, "== 0.40.4", only: :dev, runtime: false},
       {:ch,
        github: "commoncurriculum/ch",
-       ref: "d709d0dcee94165d4a8ea3fcaaea1b983fd0e018",
+       ref: "7123e9dd2575488e31dfe583a4ecef6b79421e82",
        only: [:dev, :test]},
       {:opentelemetry, "== 1.7.0", only: [:dev, :test]},
       {:opentelemetry_exporter, "== 1.11.0", only: [:dev, :test]},

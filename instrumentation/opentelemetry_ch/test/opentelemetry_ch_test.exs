@@ -61,7 +61,9 @@ defmodule OpentelemetryChTest do
 
     assert start_time < end_time
 
-    assert :otel_attributes.map(attributes) == %{
+    {_query_id, attributes} = Map.pop!(:otel_attributes.map(attributes), :"clickhouse.query.id")
+
+    assert attributes == %{
              "db.system.name": :clickhouse,
              "db.namespace": @database,
              "db.operation.name": "SELECT",
@@ -70,6 +72,15 @@ defmodule OpentelemetryChTest do
              "db.response.returned_rows": 1,
              "server.address": hostname
            }
+  end
+
+  test "a span carries the id ClickHouse ran its query under", %{conn: conn} do
+    OpentelemetryCh.setup()
+
+    %{rows: [[query_id]]} = Ch.query!(conn, "SELECT queryID()")
+
+    assert_receive {:span, span(attributes: attributes)}
+    assert %{"clickhouse.query.id": ^query_id} = :otel_attributes.map(attributes)
   end
 
   test "an insert reports no returned rows", %{conn: conn} do
@@ -402,6 +413,11 @@ defmodule OpentelemetryChTest do
       refute Enum.any?(
                datapoints,
                &match?(histogram_datapoint(attributes: %{"db.query.text": _}), &1)
+             )
+
+      refute Enum.any?(
+               datapoints,
+               &match?(histogram_datapoint(attributes: %{"clickhouse.query.id": _}), &1)
              )
     end
   end
