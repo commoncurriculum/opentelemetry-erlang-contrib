@@ -63,7 +63,7 @@ defmodule OpentelemetryMongodbDriverTest do
     assert Map.drop(attributes, [
              :"server.address",
              :"network.peer.address",
-             :"db.response.body.size"
+             :"mongodb.response.size"
            ]) == %{
              "db.system.name": :mongodb,
              "db.namespace": @database,
@@ -101,12 +101,16 @@ defmodule OpentelemetryMongodbDriverTest do
 
     OpentelemetryMongodbDriver.setup()
 
-    [_ | _] = conn |> Mongo.find("users", %{}) |> Enum.to_list()
+    [_ | _] = conn |> Mongo.find("users", %{}, batch_size: 10) |> Enum.to_list()
 
-    assert_receive {:span, span(name: "FIND users", attributes: attributes)}
-    size = :otel_attributes.map(attributes)[:"db.response.body.size"]
-    assert is_integer(size)
-    assert size > 20 * 1_000 and size < 21 * 1_100
+    assert_receive {:span, span(name: "FIND users", attributes: find)}
+    assert_receive {:span, span(name: "GET_MORE users", attributes: get_more)}
+
+    for attributes <- [find, get_more] do
+      size = :otel_attributes.map(attributes)[:"mongodb.response.size"]
+      assert is_integer(size)
+      assert size > 10 * 1_000 and size < 11 * 1_100
+    end
   end
 
   test "a command sent from a plain Task.async is a child of the caller's span", %{conn: conn} do
@@ -185,7 +189,7 @@ defmodule OpentelemetryMongodbDriverTest do
                       attributes: attributes
                     )}
 
-    assert %{"error.type": "59", "db.response.status_code": "59", "db.response.body.size": size} =
+    assert %{"error.type": "59", "db.response.status_code": "59", "mongodb.response.size": size} =
              :otel_attributes.map(attributes)
 
     assert is_integer(size) and size > 0
@@ -227,7 +231,7 @@ defmodule OpentelemetryMongodbDriverTest do
                       attributes: attributes
                     )}
 
-    refute Map.has_key?(:otel_attributes.map(attributes), :"db.response.body.size")
+    refute Map.has_key?(:otel_attributes.map(attributes), :"mongodb.response.size")
   end
 
   test "a transaction's commit is a child of the span that ran the transaction", %{conn: conn} do

@@ -39,10 +39,11 @@ defmodule OpentelemetryMongodbDriver do
     * `db.response.returned_rows` - the documents a cursor batch (from `find`, `aggregate`,
       `getMore` or any other command that replies with a cursor) or a `findAndModify` returned, on
       the span only
-    * `db.response.body.size` - the size in bytes of the last reply message on the wire, its
-      16-byte header included, error replies too, on the span only; left out when no reply was
-      decoded or the last attempt failed on its connection. The semantic conventions name none, so
-      it is named after `http.response.body.size`
+    * `mongodb.response.size` - the size in bytes of the last reply message on the wire, on the span
+      only. It counts the 16-byte message header, and the compressed bytes when compression is on.
+      Error replies have one too, and a retry that failed on its connection keeps the earlier
+      reply's. It is left out when no reply was decoded. The semantic conventions have no such
+      attribute.
     * `db.response.status_code` - the server's error code, when the command failed
     * `error.type` - the error code, or the error's module when it has no code
     * `db.query.text` - the command, on the span only, sanitized unless
@@ -68,6 +69,7 @@ defmodule OpentelemetryMongodbDriver do
   ]
 
   @max_query_text_bytes 2048
+  @response_size :"mongodb.response.size"
 
   @options_schema NimbleOptions.new!(
                     query_sanitization: [
@@ -125,7 +127,7 @@ defmodule OpentelemetryMongodbDriver do
        metadata.address
        |> peer_attributes()
        |> maybe_put(:"db.response.returned_rows", metadata.returned_documents)
-       |> maybe_put(:"db.response.body.size", metadata.reply_bytes)}
+       |> maybe_put(@response_size, metadata.reply_bytes)}
     end)
   end
 
