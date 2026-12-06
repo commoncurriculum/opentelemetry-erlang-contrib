@@ -1,9 +1,9 @@
 defmodule OpentelemetryPhoenix.ProcessUsage do
   @moduledoc false
 
-  # What the calling process used for one piece of work: `start/0` when it begins, `attributes/0`
-  # when it ends, both in the process doing it. BEAM keeps no peak heap, but a heap only shrinks at
-  # a garbage collection, so the heap at the end is near the work's.
+  # What the calling process used for one piece of work: `start/0` when it begins, `stop/0` for the
+  # span's attributes when it ends, both in the process doing it. BEAM keeps no peak heap, but a
+  # heap only shrinks at a garbage collection, so the heap at the end is near the work's.
 
   @start_key {__MODULE__, :reductions}
 
@@ -12,7 +12,7 @@ defmodule OpentelemetryPhoenix.ProcessUsage do
     Process.put(@start_key, reductions)
   end
 
-  def attributes do
+  def stop do
     [reductions: reductions, garbage_collection_info: gc] =
       Process.info(self(), [:reductions, :garbage_collection_info])
 

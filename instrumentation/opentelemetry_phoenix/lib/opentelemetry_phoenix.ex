@@ -339,7 +339,7 @@ defmodule OpentelemetryPhoenix do
 
   def handle_channel_event([:phoenix, :channel, _callback, :stop], _measurements, meta, _config) do
     ctx = OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, meta)
-    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.attributes())
+    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.stop())
     OpentelemetryTelemetry.end_telemetry_span(@tracer_id, meta)
   end
 
@@ -365,7 +365,7 @@ defmodule OpentelemetryPhoenix do
       end
 
     OpenTelemetry.Span.set_attribute(ctx, ErrorAttributes.error_type(), error_type)
-    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.attributes())
+    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.stop())
     OpenTelemetry.Span.set_status(ctx, OpenTelemetry.status(:error, message))
     OpentelemetryTelemetry.end_telemetry_span(@tracer_id, meta)
     Tracer.set_current_span(ctx)
@@ -400,7 +400,7 @@ defmodule OpentelemetryPhoenix do
   # The endpoint stops in the process that ran the request, while the server span is still open.
   @doc false
   def handle_endpoint_stop(_event, _measurements, _meta, _config) do
-    Tracer.set_attributes(OpentelemetryPhoenix.ProcessUsage.attributes())
+    Tracer.set_attributes(OpentelemetryPhoenix.ProcessUsage.stop())
   end
 
   @doc false
