@@ -39,6 +39,10 @@ defmodule OpentelemetryMongodbDriver do
     * `db.response.returned_rows` - the documents a cursor batch (from `find`, `aggregate`,
       `getMore` or any other command that replies with a cursor) or a `findAndModify` returned, on
       the span only
+    * `mongodb.response.size` - the size in bytes of the last reply message on the wire, on the span
+      only. It counts the 16-byte message header, and the compressed bytes when compression is on.
+      Error replies have one too. It is left out when the result came from no reply, such as a
+      connection failure. The semantic conventions have no such attribute.
     * `db.response.status_code` - the server's error code, when the command failed
     * `error.type` - the error code, or the error's module when it has no code
     * `db.query.text` - the command, on the span only, sanitized unless
@@ -120,7 +124,8 @@ defmodule OpentelemetryMongodbDriver do
        |> maybe_put(DBAttributes.db_namespace(), metadata.database),
        metadata.address
        |> peer_attributes()
-       |> maybe_put(:"db.response.returned_rows", metadata.returned_documents)}
+       |> maybe_put(:"db.response.returned_rows", metadata.returned_documents)
+       |> maybe_put(:"mongodb.response.size", metadata.reply_bytes)}
     end)
   end
 
