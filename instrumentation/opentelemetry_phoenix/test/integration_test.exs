@@ -41,6 +41,10 @@ if otp_vsn >= 27 do
         Plug.Conn.send_resp(conn, 200, "ok")
       end
 
+      def large_body(conn, _params) do
+        send_resp(conn, 200, :binary.copy("a", 16_000_000))
+      end
+
       def with_body(conn, _params) do
         conn
         |> put_resp_content_type("application/json")
@@ -81,6 +85,8 @@ if otp_vsn >= 27 do
       get("/users/:user_id", TestController, :user)
 
       get("/with_body", TestController, :with_body)
+
+      get("/large_body", TestController, :large_body)
 
       get("/router/oops", TestController, :oops)
 
@@ -351,6 +357,31 @@ if otp_vsn >= 27 do
             user_agent = Map.get(attrs, UserAgentAttributes.user_agent_original())
             assert String.starts_with?(user_agent, "req/")
             assert OpenTelemetry.Tracer.current_span_ctx() == :undefined
+          end)
+        end
+
+        test "records the request process's heap and off-heap binaries on the server span", %{
+          unquote(adapter) => adapter_info
+        } do
+          capture_log(fn ->
+            {:ok, _} = start_supervised(adapter_info.spec)
+            setup_adapter(unquote(adapter))
+
+            Req.get("http://localhost:#{adapter_info.port}/large_body",
+              retry: &retry_pool_not_available/2,
+              retry_delay: 100,
+              retry_log_level: false,
+              connect_options: [protocols: [unquote(protocol)]]
+            )
+
+            assert_receive {:span, span(name: "GET /large_body", kind: :server, attributes: span_attrs)}
+            attrs = :otel_attributes.map(span_attrs)
+
+            assert %{"beam.process.heap.binary.memory": binary, "beam.process.heap.memory": heap} =
+                     attrs
+
+            assert is_integer(binary) and binary >= 16_000_000
+            assert is_integer(heap) and heap < 16_000_000
           end)
         end
 

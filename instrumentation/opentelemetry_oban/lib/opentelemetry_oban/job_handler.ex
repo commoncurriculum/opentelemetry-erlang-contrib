@@ -191,7 +191,19 @@ defmodule OpentelemetryOban.JobHandler do
     end
   end
 
+  # The job's own process ends its span. BEAM keeps no peak, but a heap only shrinks at a garbage
+  # collection, so the heap here is near the job's.
   defp end_job_span(token, span_ctx) do
+    {:garbage_collection_info, gc} = Process.info(self(), :garbage_collection_info)
+    word_size = :erlang.system_info(:wordsize)
+
+    Span.set_attributes(span_ctx, %{
+      "beam.process.heap.memory":
+        (gc[:heap_block_size] + gc[:old_heap_block_size] + gc[:mbuf_size]) * word_size,
+      "beam.process.heap.binary.memory":
+        (gc[:bin_vheap_size] + gc[:bin_old_vheap_size]) * word_size
+    })
+
     Span.end_span(span_ctx)
     Ctx.detach(token)
   end

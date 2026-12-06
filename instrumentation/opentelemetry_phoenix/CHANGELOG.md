@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features
+
+* The request's server span carries `beam.process.heap.memory` (heap, old heap and heap
+  fragments) and `beam.process.heap.binary.memory` (off-heap binaries the process references), in
+  bytes, read from the process that ran the request when the endpoint stops.
+
 ### Bug Fixes
 
 * A crash of the process that tracks joined channels no longer kills every joined channel. Channels
