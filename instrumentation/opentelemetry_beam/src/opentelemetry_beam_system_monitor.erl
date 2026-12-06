@@ -123,14 +123,15 @@ handle_cast(_Request, State) ->
     {noreply, State}.
 
 %% A process over a threshold can trigger an event on every garbage collection or schedule. Inside
-%% the minute a heap event is reported again each time the heap doubles, so the spans reach its peak.
+%% the minute a heap event is reported again each time the heap more than doubles, so the spans
+%% reach its peak; other events have no heap size, 0, and never more than double.
 handle_info({monitor, _Pid, long_message_queue, false}, State) ->
     {noreply, State};
 handle_info({monitor, Subject, Event, Info}, #{reported := Reported} = State) ->
     Now = erlang:monotonic_time(millisecond),
     Words = opentelemetry_beam_system_monitor_span:heap_words(Event, Info),
     case Reported of
-        #{{Event, Subject} := {At, Last}} when Now - At < ?REPEAT_AFTER_MS, Last =:= 0 orelse Words < 2 * Last ->
+        #{{Event, Subject} := {At, Last}} when Now - At < ?REPEAT_AFTER_MS, Words =< 2 * Last ->
             {noreply, State};
         _ ->
             opentelemetry_beam_system_monitor_span:report(Event, Subject, Info),

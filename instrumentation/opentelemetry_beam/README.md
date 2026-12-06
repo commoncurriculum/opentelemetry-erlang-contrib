@@ -16,7 +16,7 @@ process's `beam.process.pid`, `beam.process.registered_name`, `beam.process.init
 `beam.process.memory`, `beam.process.binary.memory` (off-heap binaries it references, each counted once however many slices of it the process holds),
 `beam.process.message_queue.length` and `code.stacktrace`, linked to the span the process was in.
 The same process and event are reported at most once a minute, except `large_heap` and
-`max_heap_size`, which are reported again inside the minute each time the heap at least doubles,
+`max_heap_size`, which are reported again inside the minute each time the heap more than doubles,
 so the spans reach a growing process's peak. Enable each event in the
 `opentelemetry_beam` application environment:
 

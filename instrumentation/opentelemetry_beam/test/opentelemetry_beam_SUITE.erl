@@ -391,7 +391,7 @@ large_heap_is_reported_again_inside_the_minute_only_when_the_heap_doubles(_Confi
     {Grown, _} = receive_span(<<"beam.process.large_heap">>, Pid),
     Pid ! stop,
     stop_system_monitor(large_heap_bytes),
-    ?assert(maps:get('beam.process.heap.memory', Grown) >= 2 * Largest,
+    ?assert(maps:get('beam.process.heap.memory', Grown) > 2 * Largest,
             {Largest, maps:get('beam.process.heap.memory', Grown)}).
 
 grow_on_request(Parent, Held) ->
