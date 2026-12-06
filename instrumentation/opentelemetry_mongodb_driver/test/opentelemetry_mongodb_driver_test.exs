@@ -56,7 +56,14 @@ defmodule OpentelemetryMongodbDriverTest do
     assert start_time < end_time
 
     attributes = :otel_attributes.map(attributes)
-    assert %{"server.address": address, "network.peer.address": peer} = attributes
+
+    assert %{
+             "server.address": address,
+             "network.peer.address": peer,
+             "mongodb.response.size": size
+           } = attributes
+
+    assert is_integer(size)
     assert address in ["127.0.0.1", "localhost"]
     assert peer in ["127.0.0.1", "localhost"]
 
