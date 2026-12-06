@@ -119,7 +119,7 @@ defmodule OpentelemetryMongodbDriver do
        |> maybe_put(DBAttributes.db_namespace(), metadata.database),
        metadata.address
        |> peer_attributes()
-       |> maybe_put(:"db.response.returned_rows", metadata.returned_rows)}
+       |> maybe_put(:"db.response.returned_rows", metadata.returned_documents)}
     end)
   end
 

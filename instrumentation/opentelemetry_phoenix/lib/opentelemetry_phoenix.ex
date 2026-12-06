@@ -371,7 +371,6 @@ defmodule OpentelemetryPhoenix do
     Tracer.set_current_span(ctx)
   end
 
-  # Messages already waiting behind this one in the channel process's mailbox.
   defp message_queue_length do
     {:message_queue_len, length} = Process.info(self(), :message_queue_len)
     length
@@ -383,18 +382,13 @@ defmodule OpentelemetryPhoenix do
   # TODO: do we still need exception handling? Only when cowboy?
 
   @doc false
-  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: :bandit}) do
-    OpentelemetryPhoenix.ProcessUsage.start()
-  end
+  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: adapter}) do
+    if adapter == :cowboy2 do
+      OpentelemetryProcessPropagator.fetch_parent_ctx()
+      |> OpenTelemetry.Ctx.attach()
+    end
 
-  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: :cowboy2}) do
-    cowboy2_start()
     OpentelemetryPhoenix.ProcessUsage.start()
-  end
-
-  defp cowboy2_start do
-    OpentelemetryProcessPropagator.fetch_parent_ctx()
-    |> OpenTelemetry.Ctx.attach()
   end
 
   # The endpoint stops in the process that ran the request, while the server span is still open.
