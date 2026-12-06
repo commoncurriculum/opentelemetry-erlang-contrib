@@ -60,7 +60,14 @@ defmodule OpentelemetryMongodbDriverTest do
     assert address in ["127.0.0.1", "localhost"]
     assert peer in ["127.0.0.1", "localhost"]
 
-    assert Map.drop(attributes, [:"server.address", :"network.peer.address"]) == %{
+    assert %{"db.response.body.size": size} = attributes
+    assert is_integer(size) and size > 0
+
+    assert Map.drop(attributes, [
+             :"server.address",
+             :"network.peer.address",
+             :"db.response.body.size"
+           ]) == %{
              "db.system.name": :mongodb,
              "db.namespace": @database,
              "db.collection.name": "users",
@@ -85,6 +92,23 @@ defmodule OpentelemetryMongodbDriverTest do
     assert :otel_attributes.map(find)[:"db.response.returned_rows"] == 20
     assert :otel_attributes.map(get_more)[:"db.response.returned_rows"] == 10
     refute Map.has_key?(:otel_attributes.map(insert), :"db.response.returned_rows")
+  end
+
+  test "a command records its reply's size on the wire", %{conn: conn} do
+    {:ok, _} =
+      Mongo.insert_many(
+        conn,
+        "users",
+        Enum.map(1..20, &%{n: &1, text: String.duplicate("a", 1_000)})
+      )
+
+    OpentelemetryMongodbDriver.setup()
+
+    [_ | _] = conn |> Mongo.find("users", %{}) |> Enum.to_list()
+
+    assert_receive {:span, span(name: "FIND users", attributes: attributes)}
+    size = :otel_attributes.map(attributes)[:"db.response.body.size"]
+    assert size > 20 * 1_000 and size < 21 * 1_100
   end
 
   test "a command sent from a plain Task.async is a child of the caller's span", %{conn: conn} do
