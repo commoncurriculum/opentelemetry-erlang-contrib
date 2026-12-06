@@ -103,7 +103,7 @@ defmodule OpentelemetryMongodbDriverTest do
       Mongo.insert_many(
         conn,
         "users",
-        Enum.map(1..20, &%{n: &1, text: String.duplicate("a", 1_000)})
+        Enum.map(1..20, &%{n: &1, data: %BSON.Binary{binary: :crypto.strong_rand_bytes(1_000)}})
       )
 
     OpentelemetryMongodbDriver.setup()
