@@ -39,9 +39,10 @@ defmodule OpentelemetryMongodbDriver do
     * `db.response.returned_rows` - the documents a cursor batch (from `find`, `aggregate`,
       `getMore` or any other command that replies with a cursor) or a `findAndModify` returned, on
       the span only
-    * `db.response.body.size` - the size on the wire, in bytes, of the last reply, on the span
-      only; left out when no reply arrived. The semantic conventions name none, so it follows
-      `http.response.body.size`
+    * `db.response.body.size` - the size in bytes of the last reply message on the wire, its
+      16-byte header included, error replies too, on the span only; left out when no reply was
+      decoded or the last attempt failed on its connection. The semantic conventions name none, so
+      it is named after `http.response.body.size`
     * `db.response.status_code` - the server's error code, when the command failed
     * `error.type` - the error code, or the error's module when it has no code
     * `db.query.text` - the command, on the span only, sanitized unless

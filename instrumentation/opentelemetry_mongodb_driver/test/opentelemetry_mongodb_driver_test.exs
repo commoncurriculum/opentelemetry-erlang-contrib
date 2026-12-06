@@ -60,9 +60,6 @@ defmodule OpentelemetryMongodbDriverTest do
     assert address in ["127.0.0.1", "localhost"]
     assert peer in ["127.0.0.1", "localhost"]
 
-    assert %{"db.response.body.size": size} = attributes
-    assert is_integer(size) and size > 0
-
     assert Map.drop(attributes, [
              :"server.address",
              :"network.peer.address",
@@ -108,6 +105,7 @@ defmodule OpentelemetryMongodbDriverTest do
 
     assert_receive {:span, span(name: "FIND users", attributes: attributes)}
     size = :otel_attributes.map(attributes)[:"db.response.body.size"]
+    assert is_integer(size)
     assert size > 20 * 1_000 and size < 21 * 1_100
   end
 
@@ -187,8 +185,10 @@ defmodule OpentelemetryMongodbDriverTest do
                       attributes: attributes
                     )}
 
-    assert %{"error.type": "59", "db.response.status_code": "59"} =
+    assert %{"error.type": "59", "db.response.status_code": "59", "db.response.body.size": size} =
              :otel_attributes.map(attributes)
+
+    assert is_integer(size) and size > 0
   end
 
   test "a write error fails its span with the write's error code and leaves the values out",
@@ -223,8 +223,11 @@ defmodule OpentelemetryMongodbDriverTest do
     assert_receive {:span,
                     span(
                       name: "FIND users",
-                      status: {:status, :error, "Mongo.Error"}
+                      status: {:status, :error, "Mongo.Error"},
+                      attributes: attributes
                     )}
+
+    refute Map.has_key?(:otel_attributes.map(attributes), :"db.response.body.size")
   end
 
   test "a transaction's commit is a child of the span that ran the transaction", %{conn: conn} do
