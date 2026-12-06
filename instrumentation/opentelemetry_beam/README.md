@@ -15,7 +15,9 @@ nothing until an event fires. Each event becomes a span named `beam.process.<eve
 process's `beam.process.pid`, `beam.process.registered_name`, `beam.process.initial_call`,
 `beam.process.memory`, `beam.process.binary.memory` (off-heap binaries it references, each counted once however many slices of it the process holds),
 `beam.process.message_queue.length` and `code.stacktrace`, linked to the span the process was in.
-The same process and event are reported at most once a minute. Enable each event in the
+The same process and event are reported at most once a minute, except `large_heap` and
+`max_heap_size`, which are reported again inside the minute each time the heap at least doubles,
+so the spans reach a growing process's peak. Enable each event in the
 `opentelemetry_beam` application environment:
 
 | Setting | Span | Fires when | Extra attributes |
@@ -26,7 +28,7 @@ The same process and event are reported at most once a minute. Enable each event
 | `busy_port => true` | `beam.process.busy_port` | a process is suspended sending to a busy port | `beam.port.id`, `beam.port.name` |
 | `busy_dist_port => true` | `beam.process.busy_dist_port` | a process is suspended sending to another node | `beam.port.id`, `beam.port.name` |
 | `long_message_queue => {Disable, Enable}` | `beam.process.long_message_queue` | a process's message queue reaches `Enable` messages (again only after it drops to `Disable`) | |
-| `max_heap_size_bytes` | `beam.process.max_heap_size` | a garbage collection finds a process's heap plus off-heap binaries over this many bytes | `beam.process.max_heap_size` (bytes) |
+| `max_heap_size_bytes` | `beam.process.max_heap_size` | a garbage collection finds a process's heap plus off-heap binaries over this many bytes | `beam.process.max_heap_size`, the limit (bytes); `beam.process.heap.memory`, the heap the garbage collection found (heap, old heap and heap fragments, in bytes); `beam.process.heap.binary.memory`, the off-heap binaries it counted against the limit (bytes) |
 
 ```erlang
 {opentelemetry_beam, [{large_heap_bytes, 800000000}, {long_gc_ms, 200}, {long_schedule_ms, 200},

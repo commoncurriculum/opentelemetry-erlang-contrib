@@ -28,6 +28,8 @@ all() ->
         max_heap_size,
         max_heap_size_on_named_node,
         max_heap_size_counts_each_binary_once,
+        max_heap_size_reports_the_heap_and_off_heap_binaries_it_counted,
+        large_heap_is_reported_again_inside_the_minute_only_when_the_heap_doubles,
         context_switches,
         msacc_opt_in_reports_cpu_time,
         msacc_setup_turns_accounting_on_and_stopping_the_app_leaves_it_on,
@@ -337,6 +339,8 @@ assert_max_heap_size_span() ->
         ?assertMatch(#{'beam.process.registered_name' := <<"opentelemetry_beam_max_heap">>},
                      Attributes),
         ?assertEqual(Words * erlang:system_info(wordsize), maps:get('beam.process.max_heap_size', Attributes)),
+        ?assert(maps:get('beam.process.heap.memory', Attributes) >= Words * erlang:system_info(wordsize)),
+        ?assert(is_integer(maps:get('beam.process.heap.binary.memory', Attributes))),
         ?assertEqual(Before, erlang:system_info(max_heap_size)),
         #{filters := Filters} = logger:get_primary_config(),
         ?assertNot(lists:keymember(opentelemetry_beam_max_heap_size, 1, Filters))
@@ -357,6 +361,61 @@ max_heap_size_counts_each_binary_once(_Config) ->
     Pid ! stop,
     stop_system_monitor(max_heap_size_bytes),
     ?assertEqual(byte_size(Shared), maps:get('beam.process.binary.memory', Attributes)).
+
+max_heap_size_reports_the_heap_and_off_heap_binaries_it_counted(_Config) ->
+    start_system_monitor(max_heap_size_bytes, 10000000),
+    Pid = spawn_link(fun() ->
+                             receive {binary, Binary} -> ok end,
+                             erlang:garbage_collect(),
+                             receive stop -> byte_size(Binary) end
+                     end),
+    Pid ! {binary, binary:copy(<<1>>, 16000000)},
+    {Attributes, _} = receive_span(<<"beam.process.max_heap_size">>, Pid),
+    Pid ! stop,
+    stop_system_monitor(max_heap_size_bytes),
+    ?assert(maps:get('beam.process.heap.binary.memory', Attributes) >= 16000000),
+    ?assert(maps:get('beam.process.heap.memory', Attributes) < 1000000).
+
+large_heap_is_reported_again_inside_the_minute_only_when_the_heap_doubles(_Config) ->
+    start_system_monitor(large_heap_bytes, 20000000),
+    Self = self(),
+    Pid = spawn_link(fun() -> grow_on_request(Self, []) end),
+    Pid ! {grow, 3000000},
+    receive {grown, Pid} -> ok end,
+    Largest = lists:max([maps:get('beam.process.heap.memory', Attributes)
+                         || Attributes <- spans(<<"beam.process.large_heap">>, Pid, 1000)]),
+    Pid ! {grow, 0},
+    receive {grown, Pid} -> ok end,
+    ?assertEqual([], spans(<<"beam.process.large_heap">>, Pid, 1000)),
+    Pid ! {grow, 12000000},
+    {Grown, _} = receive_span(<<"beam.process.large_heap">>, Pid),
+    Pid ! stop,
+    stop_system_monitor(large_heap_bytes),
+    ?assert(maps:get('beam.process.heap.memory', Grown) >= 2 * Largest,
+            {Largest, maps:get('beam.process.heap.memory', Grown)}).
+
+grow_on_request(Parent, Held) ->
+    receive
+        {grow, Length} ->
+            More = [lists:seq(1, Length) | Held],
+            erlang:garbage_collect(),
+            Parent ! {grown, self()},
+            grow_on_request(Parent, More);
+        stop ->
+            length(Held)
+    end.
+
+spans(Name, Pid, Ms) ->
+    PidBinary = list_to_binary(pid_to_list(Pid)),
+    receive
+        {span, #span{name = Name, attributes = Attributes}} ->
+            case otel_attributes:map(Attributes) of
+                #{'beam.process.pid' := PidBinary} = Map -> [Map | spans(Name, Pid, Ms)];
+                _ -> spans(Name, Pid, Ms)
+            end
+    after Ms ->
+            []
+    end.
 
 log(#{msg := Msg}, #{config := #{pid := Pid}}) ->
     Pid ! {logged, Msg}.

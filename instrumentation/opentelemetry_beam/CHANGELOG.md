@@ -31,6 +31,12 @@
 * System monitor settings out of range (up to the largest signed machine word), of the wrong type
   or unsupported by the VM are ignored with a warning instead of stopping the application.
   `long_message_queue` and `max_heap_size_bytes` are taken from OTP 27, by version.
+* `beam.process.max_heap_size` adds `beam.process.heap.memory` and
+  `beam.process.heap.binary.memory`: the heap and the off-heap binaries the VM counted against the
+  limit, from the report's garbage collection info. Before, the span carried only the limit.
+* `large_heap` and `max_heap_size` are reported again inside the minute each time the heap at
+  least doubles, so a process that keeps growing is reported near its peak, not only where it
+  first crossed the limit.
 * `beam.dets.count` no longer starts the `dets` server under `kernel_safe_sup`; it is 0 while the
   server is not running.
 * `beam.process.large_heap` adds `beam.process.heap.memory`: the heap the garbage collection left
