@@ -325,6 +325,7 @@ defmodule OpentelemetryPhoenix do
         :"phoenix.channel.event" => meta[:event]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.put(:"beam.process.message_queue.length", message_queue_length())
 
     OpentelemetryTelemetry.start_telemetry_span(
       @tracer_id,
@@ -332,9 +333,13 @@ defmodule OpentelemetryPhoenix do
       meta,
       %{kind: :server, attributes: attributes}
     )
+
+    OpentelemetryPhoenix.ProcessUsage.start()
   end
 
   def handle_channel_event([:phoenix, :channel, _callback, :stop], _measurements, meta, _config) do
+    ctx = OpentelemetryTelemetry.set_current_telemetry_span(@tracer_id, meta)
+    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.stop())
     OpentelemetryTelemetry.end_telemetry_span(@tracer_id, meta)
   end
 
@@ -360,9 +365,15 @@ defmodule OpentelemetryPhoenix do
       end
 
     OpenTelemetry.Span.set_attribute(ctx, ErrorAttributes.error_type(), error_type)
+    OpenTelemetry.Span.set_attributes(ctx, OpentelemetryPhoenix.ProcessUsage.stop())
     OpenTelemetry.Span.set_status(ctx, OpenTelemetry.status(:error, message))
     OpentelemetryTelemetry.end_telemetry_span(@tracer_id, meta)
     Tracer.set_current_span(ctx)
+  end
+
+  defp message_queue_length do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+    length
   end
 
   defp channel_span_name(:join, channel, _event), do: "JOIN #{inspect(channel)}"
@@ -371,28 +382,22 @@ defmodule OpentelemetryPhoenix do
   # TODO: do we still need exception handling? Only when cowboy?
 
   @doc false
-  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: :bandit}), do: :ok
-
-  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: :cowboy2}) do
-    cowboy2_start()
+  def handle_endpoint_start(_event, _measurements, _meta, %{adapter: adapter}) do
+    attach_parent_ctx(adapter)
+    OpentelemetryPhoenix.ProcessUsage.start()
   end
 
-  defp cowboy2_start do
+  defp attach_parent_ctx(:bandit), do: :ok
+
+  defp attach_parent_ctx(:cowboy2) do
     OpentelemetryProcessPropagator.fetch_parent_ctx()
     |> OpenTelemetry.Ctx.attach()
   end
 
   # The endpoint stops in the process that ran the request, while the server span is still open.
-  # BEAM keeps no peak, but a heap only shrinks at a garbage collection, so this is near the request's.
   @doc false
   def handle_endpoint_stop(_event, _measurements, _meta, _config) do
-    {:garbage_collection_info, gc} = Process.info(self(), :garbage_collection_info)
-    word_size = :erlang.system_info(:wordsize)
-
-    Tracer.set_attributes(%{
-      "beam.process.heap.memory": (gc[:heap_block_size] + gc[:old_heap_block_size] + gc[:mbuf_size]) * word_size,
-      "beam.process.heap.binary.memory": (gc[:bin_vheap_size] + gc[:bin_old_vheap_size]) * word_size
-    })
+    Tracer.set_attributes(OpentelemetryPhoenix.ProcessUsage.stop())
   end
 
   @doc false

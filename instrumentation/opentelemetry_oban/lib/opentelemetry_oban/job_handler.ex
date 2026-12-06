@@ -163,9 +163,9 @@ defmodule OpentelemetryOban.JobHandler do
   # never saw `:start`, so an empty stack means the span belongs to another process.
   def handle_job_stop(_event, measurements, _metadata, _config) do
     case pop_job() do
-      {:ok, token, span_ctx} ->
+      {:ok, token, span_ctx, start_reductions} ->
         set_measurements_attributes(span_ctx, measurements)
-        end_job_span(token, span_ctx)
+        end_job_span(token, span_ctx, start_reductions)
 
       :error ->
         :ok
@@ -179,12 +179,12 @@ defmodule OpentelemetryOban.JobHandler do
         _config
       ) do
     case pop_job() do
-      {:ok, token, span_ctx} ->
+      {:ok, token, span_ctx, start_reductions} ->
         Span.record_exception(span_ctx, reason, stacktrace)
         Span.set_status(span_ctx, OpenTelemetry.status(:error, ""))
         Errors.set_error_type(span_ctx, reason)
         set_measurements_attributes(span_ctx, measurements)
-        end_job_span(token, span_ctx)
+        end_job_span(token, span_ctx, start_reductions)
 
       :error ->
         :ok
@@ -193,11 +193,14 @@ defmodule OpentelemetryOban.JobHandler do
 
   # The job's own process ends its span. BEAM keeps no peak, but a heap only shrinks at a garbage
   # collection, so the heap here is near the job's.
-  defp end_job_span(token, span_ctx) do
-    {:garbage_collection_info, gc} = Process.info(self(), :garbage_collection_info)
+  defp end_job_span(token, span_ctx, start_reductions) do
+    [reductions: reductions, garbage_collection_info: gc] =
+      Process.info(self(), [:reductions, :garbage_collection_info])
+
     word_size = :erlang.system_info(:wordsize)
 
     Span.set_attributes(span_ctx, %{
+      "beam.process.reductions": reductions - start_reductions,
       "beam.process.heap.memory":
         (gc[:heap_block_size] + gc[:old_heap_block_size] + gc[:mbuf_size]) * word_size,
       "beam.process.heap.binary.memory":
@@ -209,14 +212,15 @@ defmodule OpentelemetryOban.JobHandler do
   end
 
   defp push_job(token, span_ctx) do
-    Process.put(@jobs_key, [{token, span_ctx} | Process.get(@jobs_key, [])])
+    {:reductions, reductions} = Process.info(self(), :reductions)
+    Process.put(@jobs_key, [{token, span_ctx, reductions} | Process.get(@jobs_key, [])])
   end
 
   defp pop_job do
     case Process.get(@jobs_key, []) do
-      [{token, span_ctx} | rest] ->
+      [{token, span_ctx, start_reductions} | rest] ->
         Process.put(@jobs_key, rest)
-        {:ok, token, span_ctx}
+        {:ok, token, span_ctx, start_reductions}
 
       _ ->
         :error

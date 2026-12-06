@@ -24,6 +24,8 @@
 ### Features
 
 * Record the `db.client.operation.duration` histogram.
+* Spans carry `db.response.returned_rows`, the documents a cursor batch or a `findAndModify`
+  returned, from the driver's command stop event.
 
 ## 0.1.1
 

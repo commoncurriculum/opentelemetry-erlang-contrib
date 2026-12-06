@@ -360,7 +360,7 @@ if otp_vsn >= 27 do
           end)
         end
 
-        test "records the request process's heap and off-heap binaries on the server span", %{
+        test "records the request process's reductions, heap and off-heap binaries on the server span", %{
           unquote(adapter) => adapter_info
         } do
           capture_log(fn ->
@@ -377,11 +377,15 @@ if otp_vsn >= 27 do
             assert_receive {:span, span(name: "GET /large_body", kind: :server, attributes: span_attrs)}
             attrs = :otel_attributes.map(span_attrs)
 
-            assert %{"beam.process.heap.binary.memory": binary, "beam.process.heap.memory": heap} =
-                     attrs
+            assert %{
+                     "beam.process.heap.binary.memory": binary,
+                     "beam.process.heap.memory": heap,
+                     "beam.process.reductions": reductions
+                   } = attrs
 
             assert is_integer(binary) and binary >= 16_000_000
             assert is_integer(heap) and heap < 16_000_000
+            assert is_integer(reductions) and reductions > 0
           end)
         end
 
