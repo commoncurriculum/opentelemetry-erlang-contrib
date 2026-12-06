@@ -383,12 +383,15 @@ defmodule OpentelemetryPhoenix do
 
   @doc false
   def handle_endpoint_start(_event, _measurements, _meta, %{adapter: adapter}) do
-    if adapter == :cowboy2 do
-      OpentelemetryProcessPropagator.fetch_parent_ctx()
-      |> OpenTelemetry.Ctx.attach()
-    end
-
+    attach_parent_ctx(adapter)
     OpentelemetryPhoenix.ProcessUsage.start()
+  end
+
+  defp attach_parent_ctx(:bandit), do: :ok
+
+  defp attach_parent_ctx(:cowboy2) do
+    OpentelemetryProcessPropagator.fetch_parent_ctx()
+    |> OpenTelemetry.Ctx.attach()
   end
 
   # The endpoint stops in the process that ran the request, while the server span is still open.
