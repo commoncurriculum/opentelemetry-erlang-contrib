@@ -172,6 +172,7 @@ defmodule OpentelemetryPhoenix do
     opts = NimbleOptions.validate!(opts, @options_schema)
 
     attach_endpoint_start_handler(opts)
+    attach_endpoint_stop_handler(opts)
     attach_router_start_handler(opts)
     attach_request_duration_handlers(opts)
     OpentelemetryPhoenix.ChannelMetrics.setup()
@@ -198,6 +199,16 @@ defmodule OpentelemetryPhoenix do
       opts[:endpoint_prefix] ++ [:start],
       &__MODULE__.handle_endpoint_start/4,
       %{adapter: opts[:adapter]}
+    )
+  end
+
+  @doc false
+  def attach_endpoint_stop_handler(opts) do
+    :telemetry.attach(
+      {__MODULE__, opts[:endpoint_prefix], :endpoint_stop},
+      opts[:endpoint_prefix] ++ [:stop],
+      &__MODULE__.handle_endpoint_stop/4,
+      %{}
     )
   end
 
@@ -369,6 +380,19 @@ defmodule OpentelemetryPhoenix do
   defp cowboy2_start do
     OpentelemetryProcessPropagator.fetch_parent_ctx()
     |> OpenTelemetry.Ctx.attach()
+  end
+
+  # The endpoint stops in the process that ran the request, while the server span is still open.
+  # BEAM keeps no peak, but a heap only shrinks at a garbage collection, so this is near the request's.
+  @doc false
+  def handle_endpoint_stop(_event, _measurements, _meta, _config) do
+    {:garbage_collection_info, gc} = Process.info(self(), :garbage_collection_info)
+    word_size = :erlang.system_info(:wordsize)
+
+    Tracer.set_attributes(%{
+      "beam.process.heap.memory": (gc[:heap_block_size] + gc[:old_heap_block_size] + gc[:mbuf_size]) * word_size,
+      "beam.process.heap.binary.memory": (gc[:bin_vheap_size] + gc[:bin_old_vheap_size]) * word_size
+    })
   end
 
   @doc false

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features
+
+* Job spans carry `beam.process.heap.memory` (heap, old heap and heap fragments) and
+  `beam.process.heap.binary.memory` (off-heap binaries the process references), in bytes, read
+  from the job's process when the job ends.
+
 ### Changed
 
 * The `insert: []` worker hook writes the current context into a job's meta, which a `Task`
