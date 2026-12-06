@@ -29,7 +29,7 @@ all() ->
         max_heap_size_on_named_node,
         max_heap_size_counts_each_binary_once,
         max_heap_size_reports_the_heap_and_off_heap_binaries_it_counted,
-        large_heap_is_reported_again_inside_the_minute_only_when_the_heap_doubles,
+        large_heap_is_reported_again_inside_the_minute_only_when_the_heap_more_than_doubles,
         context_switches,
         msacc_opt_in_reports_cpu_time,
         msacc_setup_turns_accounting_on_and_stopping_the_app_leaves_it_on,
@@ -376,7 +376,7 @@ max_heap_size_reports_the_heap_and_off_heap_binaries_it_counted(_Config) ->
     ?assert(maps:get('beam.process.heap.binary.memory', Attributes) >= 16000000),
     ?assert(maps:get('beam.process.heap.memory', Attributes) < 1000000).
 
-large_heap_is_reported_again_inside_the_minute_only_when_the_heap_doubles(_Config) ->
+large_heap_is_reported_again_inside_the_minute_only_when_the_heap_more_than_doubles(_Config) ->
     start_system_monitor(large_heap_bytes, 20000000),
     Self = self(),
     Pid = spawn_link(fun() -> grow_on_request(Self, []) end),
