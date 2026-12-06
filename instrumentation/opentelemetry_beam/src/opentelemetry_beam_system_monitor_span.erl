@@ -1,6 +1,18 @@
 -module(opentelemetry_beam_system_monitor_span).
 
--export([report/3]).
+-export([report/3, heap_words/2]).
+
+%% The heap a garbage collection left: heap, old heap and heap fragments. Under max_heap_size the VM
+%% adds the off-heap binaries the process references, which its report's Total Heap Size leaves out.
+heap_words(large_heap, GcInfo) ->
+    lists:sum([proplists:get_value(Key, GcInfo, 0) || Key <- [heap_block_size, old_heap_block_size, mbuf_size]]);
+heap_words(max_heap_size, {_Limit, GcInfo}) ->
+    heap_words(large_heap, GcInfo) + binary_words(GcInfo);
+heap_words(_Event, _Info) ->
+    0.
+
+binary_words(GcInfo) ->
+    proplists:get_value(bin_vheap_size, GcInfo, 0) + proplists:get_value(bin_old_vheap_size, GcInfo, 0).
 
 report(Event, Subject, Info) ->
     try
@@ -52,9 +64,7 @@ process_attributes(Name, InitialCall, Dictionary) ->
 
 %% The process can shrink between the event and the report, so the heap comes from the event.
 event_attributes(large_heap, Info) ->
-    Words = lists:sum([proplists:get_value(Key, Info, 0)
-                       || Key <- [heap_block_size, old_heap_block_size, mbuf_size]]),
-    #{'beam.process.heap.memory' => Words * erlang:system_info(wordsize)};
+    #{'beam.process.heap.memory' => heap_words(large_heap, Info) * erlang:system_info(wordsize)};
 event_attributes(long_gc, Info) ->
     #{'beam.process.gc.duration' => proplists:get_value(timeout, Info) / 1000};
 event_attributes(long_schedule, Info) ->
@@ -63,8 +73,11 @@ event_attributes(long_schedule, Info) ->
                                || {Key, Location} <- [{'beam.process.schedule.in', proplists:get_value(in, Info)},
                                                       {'beam.process.schedule.out', proplists:get_value(out, Info)}],
                                   Location =/= undefined]));
-event_attributes(max_heap_size, Words) ->
-    #{'beam.process.max_heap_size' => Words * erlang:system_info(wordsize)};
+event_attributes(max_heap_size, {Limit, GcInfo}) ->
+    WordSize = erlang:system_info(wordsize),
+    #{'beam.process.max_heap_size' => Limit * WordSize,
+      'beam.process.heap.memory' => heap_words(large_heap, GcInfo) * WordSize,
+      'beam.process.heap.binary.memory' => binary_words(GcInfo) * WordSize};
 event_attributes(Busy, Port) when Busy =:= busy_port; Busy =:= busy_dist_port ->
     port_attributes(Port);
 event_attributes(_, _) ->

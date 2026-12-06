@@ -104,8 +104,9 @@ max_heap_size_filter(_, _) ->
 %% On a distributed node the report's arguments carry the node name after the pid.
 max_heap_size_reached(Server, [Pid, Node | Rest]) when is_atom(Node) ->
     max_heap_size_reached(Server, [Pid | Rest]);
-max_heap_size_reached(Server, [Pid, Words | _]) when is_pid(Pid), is_integer(Words) ->
-    Server ! {monitor, Pid, max_heap_size, Words};
+max_heap_size_reached(Server, [Pid, Limit, _TotalHeapSize, _Kill, _ErrorLogger, _QueueLength, GcInfo | _])
+  when is_pid(Pid), is_integer(Limit), is_list(GcInfo) ->
+    Server ! {monitor, Pid, max_heap_size, {Limit, GcInfo}};
 max_heap_size_reached(_, _) ->
     ok.
 
@@ -121,21 +122,24 @@ handle_call(_Request, _From, State) ->
 handle_cast(_Request, State) ->
     {noreply, State}.
 
-%% A process over a threshold can trigger an event on every garbage collection or schedule.
+%% A process over a threshold can trigger an event on every garbage collection or schedule. Inside
+%% the minute a heap event is reported again each time the heap more than doubles, so the spans
+%% reach its peak; other events have no heap size, 0, and never more than double.
 handle_info({monitor, _Pid, long_message_queue, false}, State) ->
     {noreply, State};
 handle_info({monitor, Subject, Event, Info}, #{reported := Reported} = State) ->
     Now = erlang:monotonic_time(millisecond),
+    Words = opentelemetry_beam_system_monitor_span:heap_words(Event, Info),
     case Reported of
-        #{{Event, Subject} := At} when Now - At < ?REPEAT_AFTER_MS ->
+        #{{Event, Subject} := {At, Last}} when Now - At < ?REPEAT_AFTER_MS, Words =< 2 * Last ->
             {noreply, State};
         _ ->
             opentelemetry_beam_system_monitor_span:report(Event, Subject, Info),
-            {noreply, State#{reported := Reported#{{Event, Subject} => Now}}}
+            {noreply, State#{reported := Reported#{{Event, Subject} => {Now, Words}}}}
     end;
 handle_info(forget_reported, #{reported := Reported} = State) ->
     Now = erlang:monotonic_time(millisecond),
     erlang:send_after(?REPEAT_AFTER_MS, self(), forget_reported),
-    {noreply, State#{reported := maps:filter(fun(_Key, At) -> Now - At < ?REPEAT_AFTER_MS end, Reported)}};
+    {noreply, State#{reported := maps:filter(fun(_Key, {At, _}) -> Now - At < ?REPEAT_AFTER_MS end, Reported)}};
 handle_info(_Info, State) ->
     {noreply, State}.
