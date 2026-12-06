@@ -36,6 +36,8 @@ defmodule OpentelemetryMongodbDriver do
       port is left out when it is 27017
     * `network.peer.address` and `network.peer.port` - the server the last attempt reached, on
       the span only
+    * `db.response.returned_rows` - the documents a cursor batch (`find`, `aggregate`, `getMore`)
+      or a `findAndModify` returned, on the span only
     * `db.response.status_code` - the server's error code, when the command failed
     * `error.type` - the error code, or the error's module when it has no code
     * `db.query.text` - the command, on the span only, sanitized unless
@@ -115,7 +117,9 @@ defmodule OpentelemetryMongodbDriver do
       {metadata.error
        |> error_attributes()
        |> maybe_put(DBAttributes.db_namespace(), metadata.database),
-       peer_attributes(metadata.address)}
+       metadata.address
+       |> peer_attributes()
+       |> maybe_put(:"db.response.returned_rows", metadata.returned_rows)}
     end)
   end
 

@@ -7,6 +7,11 @@
 * The request's server span carries `beam.process.heap.memory` (heap, old heap and heap
   fragments) and `beam.process.heap.binary.memory` (off-heap binaries the process references), in
   bytes, read from the process that ran the request when the endpoint stops.
+* Request spans and channel `join` and `handle_in` spans carry `beam.process.reductions`, the
+  work their process did between start and stop. Channel spans also carry the heap and binary
+  sizes above, read from the channel process when the callback returns.
+* Channel `join` and `handle_in` spans carry `beam.process.message_queue.length`, the messages
+  already waiting behind this one in the channel process's mailbox when it starts.
 
 ### Bug Fixes
 

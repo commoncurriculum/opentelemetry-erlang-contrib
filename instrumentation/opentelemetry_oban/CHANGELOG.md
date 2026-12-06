@@ -7,6 +7,7 @@
 * Job spans carry `beam.process.heap.memory` (heap, old heap and heap fragments) and
   `beam.process.heap.binary.memory` (off-heap binaries the process references), in bytes, read
   from the job's process when the job ends.
+* Job spans carry `beam.process.reductions`, the work the job's process did while the job ran.
 
 ### Changed
 

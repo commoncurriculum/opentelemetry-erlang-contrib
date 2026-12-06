@@ -204,16 +204,20 @@ defmodule OpentelemetryObanTest do
     refute Map.has_key?(attrs, :"oban.job.workflow_id")
   end
 
-  test "records the job process's heap and off-heap binaries when the job ends" do
+  test "records the job process's reductions, heap and off-heap binaries when the job ends" do
     OpentelemetryOban.insert(TestJobThatReturnsALargeBinary.new(%{}))
     assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
 
     assert_receive {:span,
                     span(name: "process TestJobThatReturnsALargeBinary", attributes: attributes)}
 
-    assert %{"beam.process.heap.binary.memory": binary, "beam.process.heap.memory": heap} =
-             :otel_attributes.map(attributes)
+    assert %{
+             "beam.process.heap.binary.memory": binary,
+             "beam.process.heap.memory": heap,
+             "beam.process.reductions": reductions
+           } = :otel_attributes.map(attributes)
 
+    assert is_integer(reductions) and reductions > 0
     assert is_integer(binary) and binary >= 16_000_000
     assert is_integer(heap) and heap < 16_000_000
   end

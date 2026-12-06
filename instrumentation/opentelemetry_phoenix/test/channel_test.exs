@@ -49,6 +49,16 @@ defmodule OpentelemetryPhoenix.ChannelTest do
       end
     end
 
+    def handle_in("large_binary", _params, socket) do
+      {:reply, {:ok, %{size: byte_size(:binary.copy("a", 16_000_000))}}, socket}
+    end
+
+    def handle_in("wait_for_release", _params, socket) do
+      receive do
+        :release -> {:reply, :ok, socket}
+      end
+    end
+
     def handle_in("crash", _params, _socket), do: raise("boom")
     def handle_in("exit", _params, _socket), do: exit(:killed)
     def handle_in("throw", _params, _socket), do: throw(:ball)
@@ -146,7 +156,7 @@ defmodule OpentelemetryPhoenix.ChannelTest do
     assert %{
              "phoenix.socket": inspect(UserSocket),
              "phoenix.channel": inspect(RoomChannel)
-           } == :otel_attributes.map(attributes)
+           } == phoenix_attributes(attributes)
 
     assert_receive {:span, span(name: "inside join", parent_span_id: ^join_span_id)}
   end
@@ -169,9 +179,59 @@ defmodule OpentelemetryPhoenix.ChannelTest do
              "phoenix.socket": inspect(UserSocket),
              "phoenix.channel": inspect(RoomChannel),
              "phoenix.channel.event": "ping"
-           } == :otel_attributes.map(attributes)
+           } == phoenix_attributes(attributes)
 
     assert_receive {:span, span(name: "inside handle_in", parent_span_id: ^handle_in_span_id)}
+  end
+
+  test "join and handle_in record the channel process's reductions, heap and off-heap binaries" do
+    {:ok, _reply, socket} = UserSocket |> socket(nil, %{}) |> subscribe_and_join(RoomChannel, "room:1")
+
+    assert_receive {:span, span(name: "JOIN OpentelemetryPhoenix.ChannelTest.RoomChannel", attributes: join)}
+
+    assert %{"beam.process.reductions": reductions, "beam.process.heap.memory": heap} =
+             :otel_attributes.map(join)
+
+    assert is_integer(reductions) and reductions > 0
+    assert is_integer(heap) and heap > 0
+
+    ref = push(socket, "large_binary", %{})
+    assert_reply(ref, :ok)
+
+    assert_receive {:span,
+                    span(
+                      name: "HANDLE_IN OpentelemetryPhoenix.ChannelTest.RoomChannel#large_binary",
+                      attributes: attributes
+                    )}
+
+    assert %{"beam.process.heap.binary.memory": binary, "beam.process.reductions": reductions} =
+             :otel_attributes.map(attributes)
+
+    assert is_integer(binary) and binary >= 16_000_000
+    assert is_integer(reductions) and reductions > 0
+  end
+
+  test "handle_in records how many messages were already waiting in the channel's mailbox" do
+    {:ok, _reply, socket} = UserSocket |> socket(nil, %{}) |> subscribe_and_join(RoomChannel, "room:1")
+
+    blocked = push(socket, "wait_for_release", %{})
+    first = push(socket, "ping", %{})
+    second = push(socket, "ping", %{})
+    send(socket.channel_pid, :release)
+    Enum.each([blocked, first, second], &assert_reply(&1, :ok))
+
+    lengths =
+      for _ <- 1..2 do
+        assert_receive {:span,
+                        span(
+                          name: "HANDLE_IN OpentelemetryPhoenix.ChannelTest.RoomChannel#ping",
+                          attributes: attributes
+                        )}
+
+        :otel_attributes.map(attributes)[:"beam.process.message_queue.length"]
+      end
+
+    assert lengths == [1, 0]
   end
 
   test "a refused join still ends its span" do
@@ -307,5 +367,11 @@ defmodule OpentelemetryPhoenix.ChannelTest do
     assert_receive {:handle_info_span_ctx, span_ctx}
     assert OpenTelemetry.Span.trace_id(span_ctx) == @trace_id
     assert OpenTelemetry.Span.span_id(span_ctx) == @parent_span_id
+  end
+
+  defp phoenix_attributes(attributes) do
+    attributes
+    |> :otel_attributes.map()
+    |> Map.reject(fn {key, _value} -> String.starts_with?(Atom.to_string(key), "beam.process.") end)
   end
 end

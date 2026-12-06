@@ -65,8 +65,26 @@ defmodule OpentelemetryMongodbDriverTest do
              "db.namespace": @database,
              "db.collection.name": "users",
              "db.operation.name": "find",
-             "db.query.text": ~s({"find":"users","filter":{"name":"?"}})
+             "db.query.text": ~s({"find":"users","filter":{"name":"?"}}),
+             "db.response.returned_rows": 0
            }
+  end
+
+  test "a read records how many documents it returned on the span, and a write does not",
+       %{conn: conn} do
+    {:ok, _} = Mongo.insert_many(conn, "users", Enum.map(1..30, &%{n: &1}))
+    OpentelemetryMongodbDriver.setup()
+
+    conn |> Mongo.find("users", %{}, batch_size: 20) |> Stream.run()
+    {:ok, _} = Mongo.insert_one(conn, "users", %{n: 31})
+
+    assert_receive {:span, span(name: "FIND users", attributes: find)}
+    assert_receive {:span, span(name: "GET_MORE users", attributes: get_more)}
+    assert_receive {:span, span(name: "INSERT users", attributes: insert)}
+
+    assert :otel_attributes.map(find)[:"db.response.returned_rows"] == 20
+    assert :otel_attributes.map(get_more)[:"db.response.returned_rows"] == 10
+    refute Map.has_key?(:otel_attributes.map(insert), :"db.response.returned_rows")
   end
 
   test "a command sent from a plain Task.async is a child of the caller's span", %{conn: conn} do
