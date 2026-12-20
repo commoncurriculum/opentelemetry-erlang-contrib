@@ -4,6 +4,11 @@
 
 ### Added
 
+* Added the `opt_in_attrs` setup option: opt-in attributes recorded on every request, in addition
+  to a request's own `opt_in_attrs`.
+* `http.request.body.size` and `http.response.body.size` are measured from the body Finch holds,
+  so they are recorded without a `content-length` header. A streamed request body still reads
+  `content-length`.
 * Added the `pool_metrics: [name: finch_name, pools: [:default | url]]` setup option. It reports
   `http.client.open_connections` (`http.connection.state` `active`) for each HTTP/1 pool started
   with `start_pool_metrics?: true`, by `server.address`, `server.port` and `url.scheme`. A Unix socket

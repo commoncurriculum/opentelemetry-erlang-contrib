@@ -4,6 +4,8 @@
 
 ### Features
 
+* Job spans carry `messaging.message.body.size`, the size in bytes of the job's args encoded as
+  JSON. Requires Oban 2.19 or later.
 * Job spans carry `beam.process.heap.memory` (heap, old heap and heap fragments) and
   `beam.process.heap.binary.memory` (off-heap binaries the process references), in bytes, read
   from the job's process when the job ends.

@@ -13,6 +13,12 @@
 * Channel `join` and `handle_in` spans carry `beam.process.message_queue.length`, the messages
   already waiting behind this one in the channel process's mailbox when it starts.
 
+### Changed
+
+* Controller render spans (`MyAppWeb.PageView#index.html`) and LiveView render spans are
+  Internal, not Server: they run inside a request, and as Server spans a query for
+  `SpanKind = 'Server'` counted each one as another request.
+
 ### Bug Fixes
 
 * A crash of the process that tracks joined channels no longer kills every joined channel. Channels

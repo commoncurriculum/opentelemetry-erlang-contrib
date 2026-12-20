@@ -51,7 +51,7 @@ defmodule OpentelemetryOban.MixProject do
 
   defp deps do
     [
-      {:oban, "~> 2.0"},
+      {:oban, "~> 2.19"},
       {:oban_met, "~> 1.0", optional: true},
       {:opentelemetry_api, "== 1.5.2-cc.1",
        github: "commoncurriculum/opentelemetry-erlang",
