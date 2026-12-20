@@ -810,7 +810,7 @@ if otp_vsn >= 27 do
             assert_receive {:span,
                             span(
                               name: "OpentelemetryPhoenix.Integration.TracingTest.TestHTML#index.html",
-                              kind: :server
+                              kind: :internal
                             )}
 
             assert_receive {:span, span(name: "GET /rendered", kind: :server)}
@@ -836,7 +836,7 @@ if otp_vsn >= 27 do
             assert_receive {:span,
                             span(
                               name: "OpentelemetryPhoenix.Integration.TracingTest.TestHTML#boom.html",
-                              kind: :server,
+                              kind: :internal,
                               status: ^expected_status,
                               events: events
                             )}

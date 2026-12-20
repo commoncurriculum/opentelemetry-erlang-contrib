@@ -85,6 +85,88 @@ defmodule OpentelemetryFinchTest do
              "#{endpoint_url(bypass.port)}/users/2?email=REDACTED&flag&array=REDACTED&array=REDACTED"
   end
 
+  test "records the body sizes set up for every request, measured from the bodies", %{
+    bypass: bypass
+  } do
+    :telemetry.detach({OpentelemetryFinch, :request})
+
+    OpentelemetryFinch.setup(
+      opt_in_attrs: [
+        HTTPAttributes.http_request_body_size(),
+        HTTPAttributes.http_response_body_size()
+      ]
+    )
+
+    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request}) end)
+
+    Bypass.expect(bypass, fn conn ->
+      conn
+      |> Plug.Conn.send_chunked(200)
+      |> Plug.Conn.chunk("Hello, ")
+      |> elem(1)
+      |> Plug.Conn.chunk("World!")
+      |> elem(1)
+    end)
+
+    {:ok, %Finch.Response{headers: headers}} =
+      Finch.build(:post, endpoint_url(bypass.port), [], ["request", " ", "body"])
+      |> Finch.request(HttpFinch)
+
+    refute List.keymember?(headers, "content-length", 0)
+
+    assert_receive {:span, span(name: "POST", attributes: attributes)}
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[HTTPAttributes.http_request_body_size()] == byte_size("request body")
+    assert attrs[HTTPAttributes.http_response_body_size()] == byte_size("Hello, World!")
+  end
+
+  test "adds a request's own opt-in attrs to the ones set up for every request", %{
+    bypass: bypass
+  } do
+    :telemetry.detach({OpentelemetryFinch, :request})
+    OpentelemetryFinch.setup(opt_in_attrs: [HTTPAttributes.http_response_body_size()])
+    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request}) end)
+
+    Bypass.expect(bypass, fn conn -> Plug.Conn.resp(conn, 200, "ok") end)
+
+    {:ok, _} =
+      Finch.build(:get, endpoint_url(bypass.port))
+      |> Finch.Request.put_private(:otel, %{opt_in_attrs: [URLAttributes.url_scheme()]})
+      |> Finch.request(HttpFinch)
+
+    assert_receive {:span, span(name: "GET", attributes: attributes)}
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[HTTPAttributes.http_response_body_size()] == 2
+    assert attrs[URLAttributes.url_scheme()] == :http
+  end
+
+  test "records a streamed request body's size from its content-length header", %{
+    bypass: bypass
+  } do
+    Bypass.expect(bypass, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      Plug.Conn.resp(conn, 200, body)
+    end)
+
+    {:ok, _} =
+      Finch.build(
+        :post,
+        endpoint_url(bypass.port),
+        [{"content-length", "6"}],
+        {:stream, ["abc", "def"]}
+      )
+      |> Finch.Request.put_private(:otel, %{
+        opt_in_attrs: [HTTPAttributes.http_request_body_size()]
+      })
+      |> Finch.request(HttpFinch)
+
+    assert_receive {:span, span(name: "POST", attributes: attributes)}
+
+    assert :otel_attributes.map(attributes)[HTTPAttributes.http_request_body_size()] == 6
+  end
+
   test "setup raises when the opentelemetry_telemetry application isn't started" do
     :ok = Application.stop(:opentelemetry_telemetry)
     on_exit(fn -> {:ok, _} = Application.ensure_all_started(:opentelemetry_telemetry) end)

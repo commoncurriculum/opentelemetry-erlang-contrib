@@ -204,6 +204,17 @@ defmodule OpentelemetryObanTest do
     refute Map.has_key?(attrs, :"oban.job.workflow_id")
   end
 
+  test "records the size of the job's args as stored" do
+    args = %{"lesson_id" => "abc", "ids" => [1, 2, 3]}
+    OpentelemetryOban.insert(TestJob.new(args))
+    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)
+
+    assert_receive {:span, span(name: "process TestJob", attributes: attributes)}
+
+    assert :otel_attributes.map(attributes)[:"messaging.message.body.size"] ==
+             byte_size(Jason.encode!(args))
+  end
+
   test "records the job process's reductions, heap and off-heap binaries when the job ends" do
     OpentelemetryOban.insert(TestJobThatReturnsALargeBinary.new(%{}))
     assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :events)

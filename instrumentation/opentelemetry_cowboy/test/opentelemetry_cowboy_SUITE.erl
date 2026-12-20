@@ -29,6 +29,7 @@ all() ->
         request_without_client_address,
         request_with_redacted_query_values,
         chunked_request,
+        websocket_upgrade_request,
         failed_request,
         client_timeout_request,
         idle_timeout_request,
@@ -52,6 +53,7 @@ init_per_suite(Config) ->
     Dispatch = cowboy_router:compile([{"localhost", [
                                       {"/success", test_h, success},
                                       {"/chunked", test_h, chunked},
+                                      {"/websocket", test_h, websocket},
                                       {"/chunked_slow", test_h, chunked_slow},
                                       {"/slow", test_h, slow},
                                       {"/failure", test_h, failure},
@@ -122,6 +124,27 @@ successful_request_with_default_config(_Config) ->
     after
         1000 -> ct:fail(successful_request)
     end.
+
+websocket_upgrade_request(_Config) ->
+    opentelemetry_cowboy:setup(),
+    {ok, Socket} = gen_tcp:connect("localhost", 8080, [binary, {active, false}]),
+    ok = gen_tcp:send(Socket, [
+        <<"GET /websocket HTTP/1.1\r\n">>,
+        <<"host: localhost\r\n">>,
+        <<"connection: upgrade\r\n">>,
+        <<"upgrade: websocket\r\n">>,
+        <<"sec-websocket-version: 13\r\n">>,
+        <<"sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n">>]),
+    {ok, <<"HTTP/1.1 101 ", _/binary>>} = gen_tcp:recv(Socket, 0, 1000),
+    receive
+        {span, #span{name=Name,attributes=Attributes,status=Status}} ->
+            ?assertEqual('GET', Name),
+            ?assertEqual(undefined, Status),
+            ?assertMatch(#{?HTTP_RESPONSE_STATUS_CODE := 101}, otel_attributes:map(Attributes))
+    after
+        1000 -> ct:fail(websocket_upgrade_request)
+    end,
+    gen_tcp:close(Socket).
 
 public_endpoint_true(_Config) ->
     OptIns = #{

@@ -114,6 +114,7 @@ defmodule OpentelemetryOban.JobHandler do
     %{
       job: %{
         id: id,
+        args: args,
         queue: queue,
         worker: worker,
         priority: priority,
@@ -134,6 +135,8 @@ defmodule OpentelemetryOban.JobHandler do
         MessagingAttributes.messaging_destination_name() => queue,
         MessagingAttributes.messaging_operation_type() =>
           MessagingAttributes.messaging_operation_type_values().process,
+        MessagingAttributes.messaging_message_body_size() =>
+          args |> Oban.JSON.encode_to_iodata!() |> IO.iodata_length(),
         :"oban.job.job_id" => id,
         :"oban.job.worker" => worker,
         :"oban.job.queue" => queue,

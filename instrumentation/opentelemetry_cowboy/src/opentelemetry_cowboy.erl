@@ -400,8 +400,7 @@ handle_event([cowboy, request, stop], Measurements, Meta, Config) ->
                 otel_span:add_events(Ctx, [opentelemetry:event(ErrorType, #{error => Error, reason => Reason})]),
                 otel_span:set_status(Ctx, opentelemetry:status(?OTEL_STATUS_ERROR, atom_to_binary(Reason, utf8)));
               _ ->
-                % do nothing first as I'm unsure how should we handle this
-                ok
+                set_upgraded_status(Ctx, Meta)
             end;
         StatusCode when StatusCode >= 500 ->
             Attrs = set_resp_header_attrs(#{
@@ -502,6 +501,11 @@ handle_event([cowboy, request, early_error], Measurements, Meta, Config) ->
     otel_span:set_status(Ctx, opentelemetry:status(?OTEL_STATUS_ERROR, atom_to_binary(Reason, utf8))),
     otel_telemetry:end_telemetry_span(?TRACER_ID, Meta),
     otel_ctx:clear().
+
+set_upgraded_status(Ctx, #{req := #{headers := #{<<"upgrade">> := _}}}) ->
+    otel_span:set_attribute(Ctx, ?HTTP_RESPONSE_STATUS_CODE, 101);
+set_upgraded_status(_Ctx, _Meta) ->
+    ok.
 
 transform_status_to_code(Status) when is_binary(Status) ->
   [CodeString | _Message] = string:split(Status, " "),
