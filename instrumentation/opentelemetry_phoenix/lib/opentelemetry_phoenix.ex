@@ -536,7 +536,7 @@ defmodule OpentelemetryPhoenix do
       @tracer_id,
       "#{inspect(live_view)}.render",
       meta,
-      %{kind: :server}
+      %{}
     )
   end
 
@@ -634,7 +634,7 @@ defmodule OpentelemetryPhoenix do
       @tracer_id,
       "#{inspect(view)}##{template}.#{format}",
       meta,
-      %{kind: :server}
+      %{}
     )
   end
 

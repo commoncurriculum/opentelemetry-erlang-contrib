@@ -127,6 +127,15 @@ defmodule OpentelemetryFinch do
   @type opt_in_attrs() :: [opt_in_attr()]
 
   @setup_schema NimbleOptions.new!(
+                  opt_in_attrs: [
+                    type: {:list, {:in, opt_ins}},
+                    default: [],
+                    type_spec: quote(do: opt_in_attrs()),
+                    doc: """
+                    Opt-in attributes recorded on every request, in addition to a request's own
+                    `opt_in_attrs`.
+                    """
+                  ],
                   redact_query_values: [
                     type: :boolean,
                     default: false,
@@ -194,7 +203,10 @@ defmodule OpentelemetryFinch do
 
   @doc false
   def handle_request_event([:finch, :request, :start], _measurements, meta, config) do
-    otel_config = get_otel_config(meta.request.private)
+    otel_config =
+      meta.request.private
+      |> get_otel_config()
+      |> Map.update!(:opt_in_attrs, &Enum.uniq(config.opt_in_attrs ++ &1))
 
     span =
       Tracer.start_span(span_name(meta.request, otel_config), %{
@@ -282,7 +294,7 @@ defmodule OpentelemetryFinch do
       URLAttributes.url_scheme() => request.scheme
     }
     |> Map.take(opt_in_attrs)
-    |> put_body_size(opt_in_attrs, HTTPAttributes.http_request_body_size(), request.headers)
+    |> put_body_size(opt_in_attrs, HTTPAttributes.http_request_body_size(), request)
     |> put_url_template(opt_in_attrs, otel_config)
     |> put_user_agent(opt_in_attrs, request)
     |> Map.merge(attrs)
@@ -313,7 +325,7 @@ defmodule OpentelemetryFinch do
   defp resp_status_attrs(_status), do: %{}
 
   defp add_opt_in_resp_attrs(attrs, response, %{opt_in_attrs: [_ | _] = opt_in_attrs}) do
-    put_body_size(attrs, opt_in_attrs, HTTPAttributes.http_response_body_size(), response.headers)
+    put_body_size(attrs, opt_in_attrs, HTTPAttributes.http_response_body_size(), response)
   end
 
   defp add_opt_in_resp_attrs(attrs, _response, _otel_config), do: attrs
@@ -362,9 +374,9 @@ defmodule OpentelemetryFinch do
     end
   end
 
-  defp put_body_size(attrs, opt_in_attrs, attr_key, headers) do
+  defp put_body_size(attrs, opt_in_attrs, attr_key, message) do
     if attr_key in opt_in_attrs do
-      case parse_content_length(headers) do
+      case body_size(message) do
         {:ok, size} -> Map.put(attrs, attr_key, size)
         :error -> attrs
       end
@@ -372,6 +384,11 @@ defmodule OpentelemetryFinch do
       attrs
     end
   end
+
+  defp body_size(%{body: body}) when is_binary(body) or is_list(body),
+    do: {:ok, IO.iodata_length(body)}
+
+  defp body_size(%{headers: headers}), do: parse_content_length(headers)
 
   defp parse_content_length(headers) do
     case get_header(headers, "content-length") do

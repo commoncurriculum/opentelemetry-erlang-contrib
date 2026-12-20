@@ -400,8 +400,12 @@ handle_event([cowboy, request, stop], Measurements, Meta, Config) ->
                 otel_span:add_events(Ctx, [opentelemetry:event(ErrorType, #{error => Error, reason => Reason})]),
                 otel_span:set_status(Ctx, opentelemetry:status(?OTEL_STATUS_ERROR, atom_to_binary(Reason, utf8)));
               _ ->
-                % do nothing first as I'm unsure how should we handle this
-                ok
+                case Meta of
+                    #{req := #{headers := #{<<"upgrade">> := _}}} ->
+                        otel_span:set_attribute(Ctx, ?HTTP_RESPONSE_STATUS_CODE, 101);
+                    _ ->
+                        ok
+                end
             end;
         StatusCode when StatusCode >= 500 ->
             Attrs = set_resp_header_attrs(#{

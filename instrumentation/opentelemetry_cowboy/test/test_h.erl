@@ -1,8 +1,10 @@
 -module(test_h).
 -behaviour(cowboy_handler).
 
--export([init/2]).
+-export([init/2, websocket_handle/2, websocket_info/2]).
 
+init(Req, websocket = Opts) ->
+    {cowboy_websocket, Req, Opts};
 init(_, failure) ->
     error(failure);
 init(Req, success = Opts) ->
@@ -29,3 +31,9 @@ init(Req0, chunked_slow = Opts) ->
     timer:sleep(200),
     cowboy_req:stream_body("World\r\n", fin, Req),
     {ok, Req, Opts}.
+
+websocket_handle(_Frame, State) ->
+    {ok, State}.
+
+websocket_info(_Info, State) ->
+    {ok, State}.

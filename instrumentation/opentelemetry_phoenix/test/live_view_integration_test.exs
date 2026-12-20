@@ -231,7 +231,10 @@ defmodule OpentelemetryPhoenix.LiveViewIntegrationTest do
     test "emits a render span for the LiveView" do
       {:ok, _view, _html} = live(build_conn(), "/resources/123")
 
-      assert %{} == attributes(collect_spans(), "OtelLiveViewTest.ResourceLive.render")
+      assert span(kind: :internal, attributes: attributes) =
+               Map.fetch!(collect_spans(), "OtelLiveViewTest.ResourceLive.render")
+
+      assert %{} == :otel_attributes.map(attributes)
     end
 
     test "carries the route resolved during mount onto handle_event spans" do
