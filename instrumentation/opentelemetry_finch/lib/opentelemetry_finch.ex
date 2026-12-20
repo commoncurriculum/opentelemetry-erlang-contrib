@@ -52,6 +52,8 @@ defmodule OpentelemetryFinch do
   |> Finch.request(HttpFinch)
   ```
 
+  To record opt-in attributes on every request, pass them to `setup/1` as `opt_in_attrs`.
+
   Request and response header attributes are opt-in and can be set with the
   `request_header_attrs` and `response_header_attrs` options. Values should be lower-case.
 
