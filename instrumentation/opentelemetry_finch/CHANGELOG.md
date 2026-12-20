@@ -10,7 +10,7 @@
   so they are recorded without a `content-length` header. A streamed request body still reads
   `content-length`.
 * A Req request without `into:` records response headers and `http.response.body.size`, like a
-  `Finch.request/3` response.
+  `Finch.request/3` response. A Req request with `into:` a collectable records its status.
 * Added the `pool_metrics: [name: finch_name, pools: [:default | url]]` setup option. It reports
   `http.client.open_connections` (`http.connection.state` `active`) for each HTTP/1 pool started
   with `start_pool_metrics?: true`, by `server.address`, `server.port` and `url.scheme`. A Unix socket

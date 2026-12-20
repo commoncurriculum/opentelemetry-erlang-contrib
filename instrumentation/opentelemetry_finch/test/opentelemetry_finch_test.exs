@@ -315,6 +315,7 @@ defmodule OpentelemetryFinchTest do
 
     attrs = :otel_attributes.map(attributes)
     assert attrs[HTTPAttributes.http_request_method()] == "GET"
+    assert attrs[HTTPAttributes.http_response_status_code()] == 403
   end
 
   test "records the status of a plain Req request", %{bypass: bypass} do

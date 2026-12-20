@@ -279,6 +279,11 @@ defmodule OpentelemetryFinch do
   defp decode_result({:ok, {status, _, _}}) when is_integer(status), do: {status, nil}
   defp decode_result({:ok, {_, %{status: status}}}) when is_integer(status), do: {status, nil}
 
+  # Req's `into: collectable` accumulator, `{request, {collector, response}}`.
+  defp decode_result({:ok, {%{__struct__: Req.Request}, {_, %{status: status}}}})
+       when is_integer(status),
+       do: {status, nil}
+
   # Req's own Finch.stream_while accumulator, `{request, {status, headers, body, trailers}}`.
   defp decode_result({:ok, {%{__struct__: Req.Request}, {status, headers, body, _trailers}}})
        when is_integer(status),
