@@ -222,12 +222,15 @@ defmodule OpentelemetryFinch do
 
   def handle_request_event([:finch, :request, :stop], _measurements, meta, _config) do
     with {span, otel_config} <- :otel_telemetry_spans.take(meta.telemetry_span_context) do
-      {status, response} = response(meta.result)
+      {status, response} = decode_result(meta.result)
 
-      OpenTelemetry.Span.set_attributes(
-        span,
-        build_resp_attrs(status, response, meta.result, otel_config)
-      )
+      attrs =
+        status
+        |> resp_status_attrs()
+        |> maybe_add_error_type(status, meta.result)
+        |> add_response_attrs(response, otel_config)
+
+      OpenTelemetry.Span.set_attributes(span, attrs)
 
       set_span_status(span, meta.result, status)
       OpenTelemetry.Span.end_span(span)
@@ -269,19 +272,19 @@ defmodule OpentelemetryFinch do
 
   defp span_name(request, _), do: "#{request.method}"
 
-  defp response({:ok, %{status: status, headers: _} = response}) when is_integer(status),
+  defp decode_result({:ok, %{status: status, headers: _} = response}) when is_integer(status),
     do: {status, response}
 
-  defp response({:ok, {status, _, _}}) when is_integer(status), do: {status, nil}
-  defp response({:ok, {_, %{status: status}}}) when is_integer(status), do: {status, nil}
+  defp decode_result({:ok, {status, _, _}}) when is_integer(status), do: {status, nil}
+  defp decode_result({:ok, {_, %{status: status}}}) when is_integer(status), do: {status, nil}
 
   # Req's own Finch.stream_while accumulator, `{request, {status, headers, body, trailers}}`.
-  defp response({:ok, {_, {status, headers, body, _trailers}}})
-       when is_integer(status) and is_list(headers),
+  defp decode_result({:ok, {%{__struct__: Req.Request}, {status, headers, body, _trailers}}})
+       when is_integer(status),
        do: {status, %{headers: headers, body: body}}
 
-  defp response({:ok, {_, {status, _, _, _}}}) when is_integer(status), do: {status, nil}
-  defp response(_result), do: {nil, nil}
+  defp decode_result({:ok, {_, {status, _, _, _}}}) when is_integer(status), do: {status, nil}
+  defp decode_result(_result), do: {nil, nil}
 
   defp build_req_attrs(request, otel_config, config) do
     url =
@@ -317,15 +320,10 @@ defmodule OpentelemetryFinch do
 
   defp add_opt_in_req_attrs(attrs, _request, _otel_config), do: attrs
 
-  defp build_resp_attrs(status, nil, result, _otel_config) do
-    status
-    |> resp_status_attrs()
-    |> maybe_add_error_type(status, result)
-  end
+  defp add_response_attrs(attrs, nil, _otel_config), do: attrs
 
-  defp build_resp_attrs(status, response, result, otel_config) do
-    status
-    |> build_resp_attrs(nil, result, otel_config)
+  defp add_response_attrs(attrs, response, otel_config) do
+    attrs
     |> add_resp_header_attrs(response, otel_config)
     |> add_opt_in_resp_attrs(response, otel_config)
   end

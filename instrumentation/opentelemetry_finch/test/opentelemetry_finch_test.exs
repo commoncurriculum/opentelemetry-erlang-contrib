@@ -403,6 +403,40 @@ defmodule OpentelemetryFinchTest do
            }
   end
 
+  test "records only the status from a caller's own acc shaped like Req's", %{
+    bypass: bypass,
+    test: finch_name
+  } do
+    :telemetry.detach({OpentelemetryFinch, :request})
+    OpentelemetryFinch.setup(opt_in_attrs: [HTTPAttributes.http_response_body_size()])
+    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request}) end)
+
+    Bypass.expect_once(bypass, "GET", "/", fn conn -> Plug.Conn.send_resp(conn, 200, "OK") end)
+
+    _conn = start_supervised!({Finch, name: finch_name})
+
+    fun = fn
+      {:status, status}, {tag, {_, events, rows, trailers}} ->
+        {:cont, {tag, {status, events, rows, trailers}}}
+
+      {:headers, _}, {tag, {status, events, rows, trailers}} ->
+        {:cont, {tag, {status, [:headers | events], rows, trailers}}}
+
+      {:data, _}, {tag, {status, events, rows, trailers}} ->
+        {:cont, {tag, {status, events, [%{row: 1} | rows], trailers}}}
+    end
+
+    assert {:ok, {:mine, {200, [:headers], [%{row: 1}], []}}} =
+             Finch.build(:get, endpoint_url(bypass.port))
+             |> Finch.stream_while(finch_name, {:mine, {nil, [], [], []}}, fun)
+
+    assert_receive {:span, span(name: "GET", attributes: attributes)}
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[HTTPAttributes.http_response_status_code()] == 200
+    refute Map.has_key?(attrs, HTTPAttributes.http_response_body_size())
+  end
+
   test "records span on streamed requests where the acc is a 2 elements tuple", %{
     bypass: bypass,
     test: finch_name
