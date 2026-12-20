@@ -304,21 +304,31 @@ defmodule OpentelemetryFinch do
 
   defp add_opt_in_req_attrs(attrs, _request, _otel_config), do: attrs
 
-  # Finch.Response — full attribute extraction including headers
-  defp build_resp_attrs({:ok, %{status: _, headers: _} = response} = result, status, otel_config) do
-    status
-    |> resp_status_attrs()
-    |> maybe_add_error_type(status, result)
-    |> add_resp_header_attrs(response, otel_config)
-    |> add_opt_in_resp_attrs(response, otel_config)
+  defp build_resp_attrs(result, status, otel_config) do
+    attrs =
+      status
+      |> resp_status_attrs()
+      |> maybe_add_error_type(status, result)
+
+    case response(result) do
+      {:ok, response} ->
+        attrs
+        |> add_resp_header_attrs(response, otel_config)
+        |> add_opt_in_resp_attrs(response, otel_config)
+
+      :error ->
+        attrs
+    end
   end
 
-  # Streaming accumulator or error — status only
-  defp build_resp_attrs(result, status, _otel_config) do
-    status
-    |> resp_status_attrs()
-    |> maybe_add_error_type(status, result)
-  end
+  defp response({:ok, %{status: _, headers: _} = response}), do: {:ok, response}
+
+  # Req's own Finch.stream_while accumulator, `{request, {status, headers, body, trailers}}`.
+  defp response({:ok, {_, {status, headers, body, _trailers}}})
+       when is_integer(status) and is_list(headers),
+       do: {:ok, %{headers: headers, body: body}}
+
+  defp response(_result), do: :error
 
   defp resp_status_attrs(status) when is_integer(status) do
     %{HTTPAttributes.http_response_status_code() => status}

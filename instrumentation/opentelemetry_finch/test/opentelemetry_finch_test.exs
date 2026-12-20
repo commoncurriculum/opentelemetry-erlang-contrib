@@ -329,6 +329,42 @@ defmodule OpentelemetryFinchTest do
     assert status == OpenTelemetry.status(:error, "")
   end
 
+  test "records a plain Req request's response body size and response headers", %{
+    bypass: bypass
+  } do
+    :telemetry.detach({OpentelemetryFinch, :request})
+
+    OpentelemetryFinch.setup(
+      opt_in_attrs: [
+        HTTPAttributes.http_request_body_size(),
+        HTTPAttributes.http_response_body_size()
+      ]
+    )
+
+    on_exit(fn -> :telemetry.detach({OpentelemetryFinch, :request}) end)
+
+    Bypass.expect_once(bypass, "POST", "/", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("x-request-id", "abc")
+      |> Plug.Conn.resp(200, "Hello, World!")
+    end)
+
+    assert %{status: 200} =
+             Req.post!(endpoint_url(bypass.port),
+               finch: HttpFinch,
+               retry: false,
+               body: "request body",
+               finch_private: %{otel: %{response_header_attrs: ["x-request-id"]}}
+             )
+
+    assert_receive {:span, span(name: "POST", attributes: attributes)}
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[HTTPAttributes.http_request_body_size()] == byte_size("request body")
+    assert attrs[HTTPAttributes.http_response_body_size()] == byte_size("Hello, World!")
+    assert attrs[:"http.response.header.x-request-id"] == ["abc"]
+  end
+
   test "records span on streamed requests where the acc is a 3 elements tuple", %{
     bypass: bypass,
     test: finch_name
