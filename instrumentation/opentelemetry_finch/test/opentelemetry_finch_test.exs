@@ -403,6 +403,31 @@ defmodule OpentelemetryFinchTest do
            }
   end
 
+  test "records the status from a map acc without headers", %{
+    bypass: bypass,
+    test: finch_name
+  } do
+    Bypass.expect_once(bypass, "GET", "/", fn conn -> Plug.Conn.send_resp(conn, 503, "") end)
+
+    _conn = start_supervised!({Finch, name: finch_name})
+
+    fun = fn
+      {:status, status}, acc -> {:cont, %{acc | status: status}}
+      _, acc -> {:cont, acc}
+    end
+
+    assert {:ok, %{status: 503}} =
+             Finch.build(:get, endpoint_url(bypass.port))
+             |> Finch.stream_while(finch_name, %{status: nil}, fun)
+
+    assert_receive {:span, span(name: "GET", attributes: attributes, status: status)}
+
+    attrs = :otel_attributes.map(attributes)
+    assert attrs[HTTPAttributes.http_response_status_code()] == 503
+    assert attrs[ErrorAttributes.error_type()] == "503"
+    assert status == OpenTelemetry.status(:error, "")
+  end
+
   test "records only the status from a caller's own acc shaped like Req's", %{
     bypass: bypass,
     test: finch_name
