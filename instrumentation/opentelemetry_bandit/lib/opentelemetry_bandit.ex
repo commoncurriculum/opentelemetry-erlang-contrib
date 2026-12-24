@@ -75,7 +75,8 @@ defmodule OpentelemetryBandit do
                       type: :boolean,
                       default: false,
                       doc: """
-                      Replace every value in `url.query` with `REDACTED`, keeping the keys. Set it to
+                      Replace every value in `url.query` with `REDACTED`, keeping the keys, and every
+                      parameter that has no `=`. Set it to
                       `true` when query strings can carry credentials or personal data.
                       """
                     ],
@@ -352,7 +353,9 @@ defmodule OpentelemetryBandit do
     |> Enum.map_join("&", fn pair ->
       case String.split(pair, "=", parts: 2) do
         [key, _value] -> key <> "=REDACTED"
-        [key] -> key
+        [""] -> ""
+        # Without a `=`, it can be the value itself.
+        [_key_or_value] -> "REDACTED"
       end
     end)
   end

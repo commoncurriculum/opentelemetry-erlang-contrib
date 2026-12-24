@@ -381,7 +381,7 @@ defmodule OpentelemetryBanditTest do
       assert_receive {:span, span(attributes: span_attrs)}
 
       assert Map.get(:otel_attributes.map(span_attrs), URLAttributes.url_query()) ==
-               "sessionToken=REDACTED&flag&token=REDACTED&empty=REDACTED"
+               "sessionToken=REDACTED&REDACTED&token=REDACTED&empty=REDACTED"
     end
 
     test "with a request that is not valid HTTP" do
