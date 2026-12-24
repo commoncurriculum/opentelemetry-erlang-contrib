@@ -44,6 +44,14 @@ defmodule OpentelemetryBandit do
                       default: :otel_bandit,
                       doc: "Only set when running multiple instances on different endpoints"
                     ],
+                    client_address: [
+                      type: :boolean,
+                      default: true,
+                      doc: """
+                      Set `client.address` on the span. Set it to `false` to leave the client's
+                      address off, for example to keep IP addresses out of stored telemetry.
+                      """
+                    ],
                     client_address_headers: [
                       type: {:list, :string},
                       default: ["forwarded", "x-forwarded-for"],
@@ -62,6 +70,14 @@ defmodule OpentelemetryBandit do
                       type: :mfa,
                       default: {__MODULE__, :default_public_endpoint_fn, []},
                       doc: "Default function returns `false`. See docs for more info"
+                    ],
+                    redact_query_values: [
+                      type: :boolean,
+                      default: false,
+                      doc: """
+                      Replace every value in `url.query` with `REDACTED`, keeping the keys. Set it to
+                      `true` when query strings can carry credentials or personal data.
+                      """
                     ],
                     request_headers: [
                       type: {:list, :string},
@@ -225,10 +241,10 @@ defmodule OpentelemetryBandit do
         URLAttributes.url_scheme() => extract_scheme(conn, config),
         UserAgentAttributes.user_agent_original() => header_value(conn, "user-agent")
       }
-      |> set_client_address_attr(client_address)
+      |> set_client_address_attr(client_address, config)
       |> set_peer_attrs(peer_data)
       |> set_network_protocol_attrs(conn)
-      |> set_query_string_attr(conn)
+      |> set_query_string_attr(conn, config)
       |> set_server_address_attrs(conn, config)
       |> set_req_header_attrs(conn, config)
       |> then(fn attrs ->
@@ -322,10 +338,24 @@ defmodule OpentelemetryBandit do
     end
   end
 
-  defp set_query_string_attr(attrs, %{query_string: ""}), do: attrs
+  defp set_query_string_attr(attrs, %{query_string: ""}, _config), do: attrs
 
-  defp set_query_string_attr(attrs, %{query_string: query}),
+  defp set_query_string_attr(attrs, %{query_string: query}, %{redact_query_values: true}),
+    do: Map.put(attrs, URLAttributes.url_query(), redact_query_values(query))
+
+  defp set_query_string_attr(attrs, %{query_string: query}, _config),
     do: Map.put(attrs, URLAttributes.url_query(), query)
+
+  defp redact_query_values(query) do
+    query
+    |> String.split("&")
+    |> Enum.map_join("&", fn pair ->
+      case String.split(pair, "=", parts: 2) do
+        [key, _value] -> key <> "=REDACTED"
+        [key] -> key
+      end
+    end)
+  end
 
   # server attributes are only set from headers
   # https://opentelemetry.io/docs/specs/semconv/http/http-spans/#setting-serveraddress-and-serverport-attributes
@@ -421,10 +451,12 @@ defmodule OpentelemetryBandit do
     end
   end
 
-  defp set_client_address_attr(attrs, {:ok, %{ip: ip}}),
+  defp set_client_address_attr(attrs, _client_address, %{client_address: false}), do: attrs
+
+  defp set_client_address_attr(attrs, {:ok, %{ip: ip}}, _config),
     do: Map.put(attrs, ClientAttributes.client_address(), ip)
 
-  defp set_client_address_attr(attrs, :error), do: attrs
+  defp set_client_address_attr(attrs, :error, _config), do: attrs
 
   defp set_client_port_attr(attrs, {:ok, %{port: port}}),
     do: Map.put(attrs, ClientAttributes.client_port(), port)

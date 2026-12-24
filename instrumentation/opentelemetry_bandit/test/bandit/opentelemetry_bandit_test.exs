@@ -358,6 +358,32 @@ defmodule OpentelemetryBanditTest do
       assert String.starts_with?(user_agent, "req/")
     end
 
+    test "without the client address" do
+      OpentelemetryBandit.setup(client_address: false)
+      port = start_server()
+
+      Req.get("http://localhost:#{port}/hello", headers: %{"x-forwarded-for" => "203.0.133.195"})
+
+      assert_receive {:span, span(attributes: span_attrs)}
+
+      attrs = :otel_attributes.map(span_attrs)
+
+      refute Map.has_key?(attrs, ClientAttributes.client_address())
+      assert %{unquote(NetworkAttributes.network_peer_address()) => "127.0.0.1"} = attrs
+    end
+
+    test "with redacted query values" do
+      OpentelemetryBandit.setup(redact_query_values: true)
+      port = start_server()
+
+      Req.get("http://localhost:#{port}/hello?sessionToken=secret&flag&token=a%3Db&empty=")
+
+      assert_receive {:span, span(attributes: span_attrs)}
+
+      assert Map.get(:otel_attributes.map(span_attrs), URLAttributes.url_query()) ==
+               "sessionToken=REDACTED&flag&token=REDACTED&empty=REDACTED"
+    end
+
     test "with missing user-agent" do
       OpentelemetryBandit.setup()
       port = start_server()
