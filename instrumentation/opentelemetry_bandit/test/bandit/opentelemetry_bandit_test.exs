@@ -384,6 +384,31 @@ defmodule OpentelemetryBanditTest do
                "sessionToken=REDACTED&flag&token=REDACTED&empty=REDACTED"
     end
 
+    test "with a request that is not valid HTTP" do
+      OpentelemetryBandit.setup()
+      port = start_server()
+
+      for {request, error_type} <- [
+            {"GET /hello?token=secret&q=a b HTTP/1.1\r\n\r\n", "Request line HTTP error"},
+            {"GET /hello HTTP/1.1\r\nauthorization secret\r\n\r\n", "Header read HTTP error"},
+            {"GET /hello HTTP/1.1\r\nauthorization secret\xFF\r\n\r\n", "Header read HTTP error"}
+          ] do
+        capture_log(fn ->
+          {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false])
+          :ok = :gen_tcp.send(socket, request)
+          assert {:ok, "HTTP/1.1 400" <> _} = :gen_tcp.recv(socket, 0, 5_000)
+          :gen_tcp.close(socket)
+        end)
+
+        assert_receive {:span, span(attributes: span_attrs) = span}
+
+        assert Map.get(:otel_attributes.map(span_attrs), ErrorAttributes.error_type()) ==
+                 error_type
+
+        refute inspect(span, limit: :infinity, printable_limit: :infinity) =~ "secret"
+      end
+    end
+
     test "with missing user-agent" do
       OpentelemetryBandit.setup()
       port = start_server()
