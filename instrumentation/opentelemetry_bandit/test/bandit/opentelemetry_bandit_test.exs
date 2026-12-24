@@ -56,6 +56,55 @@ defmodule OpentelemetryBanditTest do
            )
   end
 
+  describe "a request that fails in Bandit" do
+    test "has only the kind of error" do
+      OpentelemetryBandit.setup()
+      port = start_server()
+
+      upgrade = "Host: localhost\r\nUpgrade: websocket\r\n"
+
+      for {request, error_type} <- [
+            {"GET /hello?token=secret&q=a b HTTP/1.1\r\n\r\n", "Request line HTTP error"},
+            {"GET /hello HTTP/41.12\r\n\r\n", "Invalid HTTP version"},
+            {"GET /hello HTTP/1.1\r\nauthorization secret\r\n\r\n", "Header read HTTP error"},
+            {"GET /hello HTTP/1.1\r\nauthorization secret\xFF\r\n\r\n", "Header read HTTP error"},
+            {"GET /upgrade HTTP/1.1\r\n#{upgrade}Connection: secret\r\n\r\n",
+             "'connection' header must contain 'upgrade'"},
+            {"GET /upgrade HTTP/1.1\r\n#{upgrade}\r\n",
+             "'connection' header must contain 'upgrade'"},
+            {"secret /upgrade HTTP/1.1\r\n#{upgrade}\r\n", "HTTP method unsupported"}
+          ] do
+        capture_log(fn ->
+          {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false])
+          :ok = :gen_tcp.send(socket, request)
+          assert {:ok, "HTTP/1.1 400" <> _} = :gen_tcp.recv(socket, 0, 5_000)
+          :gen_tcp.close(socket)
+        end)
+
+        assert_receive {:span, span(attributes: span_attrs) = span}
+
+        assert Map.get(:otel_attributes.map(span_attrs), ErrorAttributes.error_type()) ==
+                 error_type
+
+        refute inspect(span, limit: :infinity, printable_limit: :infinity) =~ "secret"
+      end
+    end
+
+    test "with no error message does not stop later requests' spans" do
+      OpentelemetryBandit.setup()
+      port = start_server()
+
+      capture_log(fn ->
+        Req.get("http://localhost:#{port}/transport_error", retry: false)
+      end)
+
+      assert_receive {:span, span(status: {:status, :error, _})}
+
+      Req.get("http://localhost:#{port}/hello")
+      assert_receive {:span, span(name: :GET)}
+    end
+  end
+
   describe "GET" do
     test "basic request with default options" do
       OpentelemetryBandit.setup()
@@ -376,38 +425,14 @@ defmodule OpentelemetryBanditTest do
       OpentelemetryBandit.setup(redact_query_values: true)
       port = start_server()
 
-      Req.get("http://localhost:#{port}/hello?sessionToken=secret&flag&token=a%3Db&empty=")
+      Req.get(
+        "http://localhost:#{port}/hello?sessionToken=secret&flag&token=a%3Db&c2VjcmV0MQ==&c2VjcmV0MTI="
+      )
 
       assert_receive {:span, span(attributes: span_attrs)}
 
       assert Map.get(:otel_attributes.map(span_attrs), URLAttributes.url_query()) ==
-               "sessionToken=REDACTED&REDACTED&token=REDACTED&empty=REDACTED"
-    end
-
-    test "with a request that is not valid HTTP" do
-      OpentelemetryBandit.setup()
-      port = start_server()
-
-      for {request, error_type} <- [
-            {"GET /hello?token=secret&q=a b HTTP/1.1\r\n\r\n", "Request line HTTP error"},
-            {"GET /hello HTTP/41.12\r\n\r\n", "Invalid HTTP version"},
-            {"GET /hello HTTP/1.1\r\nauthorization secret\r\n\r\n", "Header read HTTP error"},
-            {"GET /hello HTTP/1.1\r\nauthorization secret\xFF\r\n\r\n", "Header read HTTP error"}
-          ] do
-        capture_log(fn ->
-          {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false])
-          :ok = :gen_tcp.send(socket, request)
-          assert {:ok, "HTTP/1.1 400" <> _} = :gen_tcp.recv(socket, 0, 5_000)
-          :gen_tcp.close(socket)
-        end)
-
-        assert_receive {:span, span(attributes: span_attrs) = span}
-
-        assert Map.get(:otel_attributes.map(span_attrs), ErrorAttributes.error_type()) ==
-                 error_type
-
-        refute inspect(span, limit: :infinity, printable_limit: :infinity) =~ "secret"
-      end
+               "sessionToken=REDACTED&REDACTED&token=REDACTED&REDACTED&REDACTED"
     end
 
     test "with missing user-agent" do
@@ -761,5 +786,13 @@ defmodule OpentelemetryBanditTest do
 
   def exit_error(_conn) do
     exit(:abnormal_reason)
+  end
+
+  def transport_error(_conn) do
+    raise Bandit.TransportError, error: :closed
+  end
+
+  def upgrade(conn) do
+    upgrade_adapter(conn, :websocket, {__MODULE__, nil, []})
   end
 end

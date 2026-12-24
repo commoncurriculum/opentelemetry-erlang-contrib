@@ -76,7 +76,7 @@ defmodule OpentelemetryBandit do
                       default: false,
                       doc: """
                       Replace every value in `url.query` with `REDACTED`, keeping the keys, and every
-                      parameter that has no `=`. Set it to
+                      parameter that has no value. Set it to
                       `true` when query strings can carry credentials or personal data.
                       """
                     ],
@@ -352,10 +352,11 @@ defmodule OpentelemetryBandit do
     |> String.split("&")
     |> Enum.map_join("&", fn pair ->
       case String.split(pair, "=", parts: 2) do
-        [key, _value] -> key <> "=REDACTED"
         [""] -> ""
-        # Without a `=`, it can be the value itself.
+        # With nothing after it, a key can be the value itself, and its `=` base64 padding.
         [_key_or_value] -> "REDACTED"
+        [_key_or_value, padding] when padding in ["", "="] -> "REDACTED"
+        [key, _value] -> key <> "=REDACTED"
       end
     end)
   end
@@ -496,13 +497,20 @@ defmodule OpentelemetryBandit do
     ip |> :inet.ntoa() |> to_string()
   end
 
+  # After the kind of error, Bandit can quote what the client sent, which can hold credentials.
+  defp protocol_error_type("HTTP method " <> _method), do: "HTTP method unsupported"
+
+  defp protocol_error_type(message) when is_binary(message) do
+    message |> String.split([~s(: "), ": <<", ": {", ", got "], parts: 2) |> hd()
+  end
+
+  # Bandit can also give an atom, or no message.
+  defp protocol_error_type(reason), do: reason
+
   @doc false
   def handle_request_stop(_measurements, %{error: error_message}, _config) do
     Tracer.set_status(OpenTelemetry.status(:error, ""))
-
-    # After the kind of error, Bandit can inspect what the client sent, which can hold credentials.
-    [error_type | _inspected] = String.split(error_message, [~s("), "<<", "{"], parts: 2)
-    Tracer.set_attribute(ErrorAttributes.error_type(), String.trim_trailing(error_type, ": "))
+    Tracer.set_attribute(ErrorAttributes.error_type(), protocol_error_type(error_message))
 
     Tracer.end_span()
     Ctx.clear()
