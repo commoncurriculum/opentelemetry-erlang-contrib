@@ -497,8 +497,8 @@ defmodule OpentelemetryBandit do
   def handle_request_stop(_measurements, %{error: error_message}, _config) do
     Tracer.set_status(OpenTelemetry.status(:error, ""))
 
-    # After the kind of error, Bandit inspects what the client sent, which can hold credentials.
-    [error_type | _received] = String.split(error_message, [~s("), "<<"], parts: 2)
+    # After the kind of error, Bandit can inspect what the client sent, which can hold credentials.
+    [error_type | _inspected] = String.split(error_message, [~s("), "<<", "{"], parts: 2)
     Tracer.set_attribute(ErrorAttributes.error_type(), String.trim_trailing(error_type, ": "))
 
     Tracer.end_span()

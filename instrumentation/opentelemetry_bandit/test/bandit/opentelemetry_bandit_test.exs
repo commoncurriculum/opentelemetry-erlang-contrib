@@ -390,6 +390,7 @@ defmodule OpentelemetryBanditTest do
 
       for {request, error_type} <- [
             {"GET /hello?token=secret&q=a b HTTP/1.1\r\n\r\n", "Request line HTTP error"},
+            {"GET /hello HTTP/41.12\r\n\r\n", "Invalid HTTP version"},
             {"GET /hello HTTP/1.1\r\nauthorization secret\r\n\r\n", "Header read HTTP error"},
             {"GET /hello HTTP/1.1\r\nauthorization secret\xFF\r\n\r\n", "Header read HTTP error"}
           ] do
